@@ -303,6 +303,9 @@ Shader::RuntimeInfo MakeRuntimeInfo(std::span<const Shader::IR::Program> program
         if (device.IsHuawei()) {
             for (size_t i = 0; i < 8; ++i) {
                 const auto format = static_cast<Tegra::RenderTargetFormat>(key.state.color_formats[i]);
+                if (format == Tegra::RenderTargetFormat::NONE) {
+                    continue;
+                }
                 const auto pixel_format = VideoCore::Surface::PixelFormatFromRenderTargetFormat(format);
                 if (MaxwellToVK::EmulatedSnormTargetFormat(device, pixel_format) !=
                     VK_FORMAT_UNDEFINED) {
@@ -1069,6 +1072,7 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
     }
     std::array<const Shader::Info*, Maxwell::MaxShaderStage> infos{};
     std::array<vk::ShaderModule, Maxwell::MaxShaderStage> modules;
+    vk::ShaderModule dual_source_module;
 
     const Shader::IR::Program* previous_stage{};
     Shader::Backend::Bindings binding;
@@ -1085,9 +1089,38 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
         const size_t stage_index{index - 1};
         infos[stage_index] = &program.info;
 
-        const auto runtime_info{MakeRuntimeInfo(programs, key, program, previous_stage, device)};
+        auto runtime_info{MakeRuntimeInfo(programs, key, program, previous_stage, device)};
         ConvertLegacyToGeneric(program, runtime_info);
+        const bool emulate_dual_source{program.stage == Shader::Stage::Fragment &&
+                                       runtime_info.dual_source_blend &&
+                                       !device.SupportsDualSrcBlend()};
+        if (emulate_dual_source) {
+            // Both colours go to location 0, one per pass, so they share its output type
+            runtime_info.dual_source_emulation = 1;
+            runtime_info.color_output_types[1] = runtime_info.color_output_types[0];
+            const auto copy_bit = [](u8& mask) {
+                mask = static_cast<u8>((mask & ~2u) | ((mask & 1u) << 1));
+            };
+            copy_bit(runtime_info.snorm8_color_outputs);
+            copy_bit(runtime_info.snorm_float_color_outputs);
+            copy_bit(runtime_info.half_float_color_outputs);
+            copy_bit(runtime_info.unsigned_float_color_outputs);
+        }
+        const Shader::Backend::Bindings binding_before{binding};
         const std::vector<u32> code{EmitSPIRV(profile, runtime_info, program, binding)};
+        if (emulate_dual_source && UsesDualSourceEmulation(device, key.state)) {
+            // Same shader with the second colour at location 0, for the first pass
+            for (Shader::IR::Block* const block : program.blocks) {
+                for (Shader::IR::Inst& inst : block->Instructions()) {
+                    inst.SetDefinition<u32>(0);
+                }
+            }
+            Shader::RuntimeInfo pass_info{runtime_info};
+            pass_info.dual_source_emulation = 2;
+            Shader::Backend::Bindings pass_binding{binding_before};
+            const std::vector<u32> pass_code{EmitSPIRV(profile, pass_info, program, pass_binding)};
+            dual_source_module = BuildShader(device, pass_code);
+        }
         device.SaveShader(code);
         modules[stage_index] = BuildShader(device, code);
 
@@ -1124,7 +1157,7 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
     return std::make_unique<GraphicsPipeline>(
         scheduler, buffer_cache, texture_cache, vulkan_pipeline_cache, &shader_notify, device,
         descriptor_pool, guest_descriptor_queue, descriptor_buffer_ring, thread_worker, statistics,
-        render_pass_cache, key, std::move(modules), infos);
+        render_pass_cache, key, std::move(modules), infos, std::move(dual_source_module));
 
 } catch (const Shader::Exception& exception) {
     auto hash = key.Hash();

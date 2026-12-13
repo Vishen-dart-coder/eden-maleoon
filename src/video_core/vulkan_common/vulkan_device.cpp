@@ -9,8 +9,11 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <optional>
+#include <set>
 #include <thread>
+#include <tuple>
 #include "common/container/unordered_map.h"
 #include "common/container/unordered_set.h"
 #include <utility>
@@ -877,10 +880,16 @@ VkFormat Device::GetSupportedFormat(VkFormat wanted_format, VkFormatFeatureFlags
     // The wanted format is not supported by hardware, search for alternatives
     const VkFormat* alternatives = GetFormatAlternatives(wanted_format);
     if (alternatives == nullptr) {
-        LOG_ERROR(Render_Vulkan,
-                  "Format={} with usage={} and type={} has no defined alternatives and host "
-                  "hardware does not support it",
-                  wanted_format, wanted_usage, format_type);
+        // Logged once per request, it is asked for again on every use
+        static std::mutex logged_mutex;
+        static std::set<std::tuple<VkFormat, VkFormatFeatureFlags, FormatType>> logged;
+        std::scoped_lock lock{logged_mutex};
+        if (logged.emplace(wanted_format, wanted_usage, format_type).second) {
+            LOG_ERROR(Render_Vulkan,
+                      "Format={} with usage={} and type={} has no defined alternatives and host "
+                      "hardware does not support it",
+                      wanted_format, wanted_usage, format_type);
+        }
         return wanted_format;
     }
 

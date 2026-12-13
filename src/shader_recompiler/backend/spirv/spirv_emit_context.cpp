@@ -1707,6 +1707,24 @@ void EmitContext::DefineOutputs(const IR::Program& program) {
                 continue;
             }
             const Id type{GetAttributeType(*this, runtime_info.color_output_types[index])};
+            if (need_dual_source && runtime_info.dual_source_emulation != 0) {
+                // Without dual-source support each pass writes one of the two colours to
+                // location 0 and keeps the other in a private variable.
+                const u32 output_index{runtime_info.dual_source_emulation == 2 ? 1u : 0u};
+                if (index == output_index) {
+                    frag_color[index] = DefineOutput(*this, type, std::nullopt);
+                    Decorate(frag_color[index], spv::Decoration::Location, 0u);
+                } else {
+                    const Id pointer{TypePointer(spv::StorageClass::Private, type)};
+                    frag_color[index] = AddGlobalVariable(pointer, spv::StorageClass::Private);
+                    if (profile.supported_spirv >= 0x00010400) {
+                        interfaces.push_back(frag_color[index]);
+                    }
+                    private_frag_colors |= 1u << index;
+                }
+                Name(frag_color[index], index == 0 ? "frag_color0" : "frag_color0_secondary");
+                continue;
+            }
             frag_color[index] = DefineOutput(*this, type, std::nullopt);
             // Correct mapping for dual-source blending
             if (runtime_info.dual_source_blend && index <= 1) {

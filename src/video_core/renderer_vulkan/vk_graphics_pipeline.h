@@ -102,6 +102,9 @@ class RescalingPushConstant;
 class RenderAreaPushConstant;
 class Scheduler;
 
+/// Whether attachment 0's dual-source blending is drawn in two passes, for devices without it
+[[nodiscard]] bool UsesDualSourceEmulation(const Device& device, const FixedPipelineState& state);
+
 class GraphicsPipeline {
     static constexpr size_t NUM_STAGES = Tegra::Engines::Maxwell3D::Regs::MaxShaderStage;
 
@@ -114,7 +117,19 @@ public:
         DescriptorBufferRing& descriptor_buffer_ring, Common::ThreadWorker* worker_thread,
         PipelineStatistics* pipeline_statistics, RenderPassCache& render_pass_cache,
         const GraphicsPipelineCacheKey& key, std::array<vk::ShaderModule, NUM_STAGES> stages,
-        const std::array<const Shader::Info*, NUM_STAGES>& infos);
+        const std::array<const Shader::Info*, NUM_STAGES>& infos,
+        vk::ShaderModule dual_source_fragment = {});
+
+    /// Pipeline drawn first to scale the target by the second colour, or null
+    [[nodiscard]] VkPipeline DualSourcePassHandle() const noexcept {
+        return *dual_source_pass;
+    }
+    [[nodiscard]] VkPipeline Handle() const noexcept {
+        return *pipeline;
+    }
+    [[nodiscard]] bool MayDrawDualSourcePass() const noexcept {
+        return may_draw_dual_source_pass;
+    }
 
     bool HasDynamicVertexInput() const noexcept { return key.state.dynamic_vertex_input; }
     bool SupportsAlphaToCoverage() const noexcept {
@@ -245,6 +260,9 @@ private:
     vk::PipelineLayout pipeline_layout;
     vk::DescriptorUpdateTemplate descriptor_update_template;
     vk::Pipeline pipeline;
+    vk::ShaderModule dual_source_module;
+    vk::Pipeline dual_source_pass;
+    bool may_draw_dual_source_pass{};
 
     DescriptorBufferLayout descriptor_buffer_layout;
     std::vector<DescriptorUpdateEntry> last_descriptor_payload;
