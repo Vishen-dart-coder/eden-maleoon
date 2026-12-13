@@ -310,6 +310,11 @@ Shader::RuntimeInfo MakeRuntimeInfo(std::span<const Shader::IR::Program> program
                     info.snorm8_color_outputs |= static_cast<u8>(1U << i);
                 } else if (MaxwellToVK::IsSnormFloatTarget(device, pixel_format)) {
                     info.snorm_float_color_outputs |= static_cast<u8>(1U << i);
+                } else if (pixel_format == VideoCore::Surface::PixelFormat::R16G16B16A16_FLOAT ||
+                           pixel_format == VideoCore::Surface::PixelFormat::R16G16_FLOAT ||
+                           pixel_format == VideoCore::Surface::PixelFormat::R16_FLOAT ||
+                           pixel_format == VideoCore::Surface::PixelFormat::B10G11R11_FLOAT) {
+                    info.half_float_color_outputs |= static_cast<u8>(1U << i);
                 }
             }
         }
