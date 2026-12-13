@@ -40,6 +40,7 @@ enum class GPUVendor {
     ARM,
     Imagination,
     Microsoft,
+    Huawei,
     Unknown,
 };
 

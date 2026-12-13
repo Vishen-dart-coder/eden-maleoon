@@ -77,8 +77,16 @@ void AlphaTest(EmitContext& ctx) {
     }
 
     const Id type{ctx.F32[1]};
-    const Id rt0_color{ctx.OpLoad(ctx.F32[4], ctx.frag_color[0])};
-    const Id alpha{ctx.OpCompositeExtract(type, rt0_color, 3u)};
+    Id alpha;
+    if ((ctx.runtime_info.snorm8_color_outputs & 1) != 0) {
+        // The output holds the 8-bit SNORM integer written for an emulated target
+        const Id rt0_color{ctx.OpLoad(ctx.S32[4], ctx.frag_color[0])};
+        const Id alpha_int{ctx.OpCompositeExtract(ctx.S32[1], rt0_color, 3u)};
+        alpha = ctx.OpFDiv(type, ctx.OpConvertSToF(type, alpha_int), ctx.Const(127.0f));
+    } else {
+        const Id rt0_color{ctx.OpLoad(ctx.F32[4], ctx.frag_color[0])};
+        alpha = ctx.OpCompositeExtract(type, rt0_color, 3u);
+    }
 
     const Id true_label{ctx.OpLabel()};
     const Id discard_label{ctx.OpLabel()};
@@ -100,7 +108,8 @@ void EmitPrologue(EmitContext& ctx) {
         const Id one{ctx.Const(1.0f)};
         const Id default_color{ctx.ConstantComposite(ctx.F32[4], zero, zero, zero, one)};
         for (u32 i = 0; i < 2; ++i) {
-            if (Sirit::ValidId(ctx.frag_color[i])) {
+            if (Sirit::ValidId(ctx.frag_color[i]) &&
+                ((ctx.runtime_info.snorm8_color_outputs >> i) & 1) == 0) {
                 ctx.OpStore(ctx.frag_color[i], default_color);
             }
         }

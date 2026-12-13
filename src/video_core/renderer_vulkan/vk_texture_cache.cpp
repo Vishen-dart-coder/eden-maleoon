@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <limits>
 #include <array>
+#include <atomic>
 #include <optional>
 #include <span>
 #include <memory>
@@ -168,6 +169,10 @@ constexpr VkBorderColor ConvertBorderColor(const std::array<float, 4>& color) {
         format_info.format = *format_override;
         format_info.attachable = false;
         format_info.storage = true;
+    } else if (const VkFormat sint_format =
+                   MaxwellToVK::EmulatedSnormTargetFormat(device, info.format);
+               sint_format != VK_FORMAT_UNDEFINED) {
+        format_info.format = sint_format;
     }
     VkImageCreateFlags flags{};
     if (info.type == ImageType::e2D && info.resources.layers >= 6 &&
@@ -241,7 +246,8 @@ constexpr VkBorderColor ConvertBorderColor(const std::array<float, 4>& color) {
             image_ci.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
         }
 
-        if (device.IsKhrImageFormatListSupported()) {
+        // A Maleoon port saw colour images with a format list render as a grid of garbage tiles
+        if (device.IsKhrImageFormatListSupported() && !device.IsHuawei()) {
             image_ci.pNext = &image_format_list;
         }
     }
@@ -794,7 +800,7 @@ void TryTransformSwizzleIfNeeded(PixelFormat format, std::array<SwizzleSource, 4
 
 void BlitScale(Scheduler& scheduler, VkImage src_image, VkImage dst_image, const ImageInfo& info,
                VkImageAspectFlags aspect_mask, const Settings::ResolutionScalingInfo& resolution,
-               bool up_scaling = true) {
+               bool up_scaling = true, bool integer_image = false) {
     const bool is_2d = info.type == ImageType::e2D;
     const auto resources = info.resources;
     const VkExtent2D extent{
@@ -803,7 +809,7 @@ void BlitScale(Scheduler& scheduler, VkImage src_image, VkImage dst_image, const
     };
     // Depth and integer formats must use NEAREST filter for blits.
     const bool is_color{aspect_mask == VK_IMAGE_ASPECT_COLOR_BIT};
-    const bool is_bilinear{is_color && !IsPixelFormatInteger(info.format)};
+    const bool is_bilinear{is_color && !IsPixelFormatInteger(info.format) && !integer_image};
     const VkFilter vk_filter = is_bilinear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
 
     scheduler.RequestOutsideRenderPassOperationContext();
@@ -948,6 +954,17 @@ TextureCacheRuntime::TextureCacheRuntime(const Device& device_, Scheduler& sched
     }
     bl2d_buffer_unswizzle_pass.emplace(device, scheduler, descriptor_pool, staging_buffer_pool,
                                        compute_pass_descriptor_queue);
+    for (const PixelFormat format :
+         {PixelFormat::A8B8G8R8_SNORM, PixelFormat::R8G8_SNORM, PixelFormat::R8_SNORM}) {
+        // SINT images sampled through SNORM views must be created with a mutable format
+        const VkFormat sint_format = MaxwellToVK::EmulatedSnormTargetFormat(device, format);
+        if (sint_format != VK_FORMAT_UNDEFINED) {
+            auto& formats = view_formats[static_cast<size_t>(format)];
+            formats.push_back(sint_format);
+            formats.push_back(
+                MaxwellToVK::SurfaceFormat(device, FormatType::Optimal, true, format).format);
+        }
+    }
     if (!device.IsKhrImageFormatListSupported()) {
         return;
     }
@@ -1325,6 +1342,15 @@ void TextureCacheRuntime::BlitImage(Framebuffer* dst_framebuffer, ImageView& dst
     const bool is_src_msaa = src.Samples() != VK_SAMPLE_COUNT_1_BIT;
     if (aspect_mask != ImageAspectMask(dst.format)) {
         UNIMPLEMENTED_MSG("Incompatible blit from format {} to {}", src.format, dst.format);
+        return;
+    }
+    if (aspect_mask == VK_IMAGE_ASPECT_COLOR_BIT &&
+        MaxwellToVK::EmulatedSnormTargetFormat(device, dst.format) != VK_FORMAT_UNDEFINED) {
+        // The blit shaders write floats, which a SINT target can't take
+        static std::atomic<bool> logged{};
+        if (!logged.exchange(true)) {
+            LOG_WARNING(Render_Vulkan, "Huawei: skipping blit into an emulated SNORM8 target");
+        }
         return;
     }
     if (aspect_mask == VK_IMAGE_ASPECT_COLOR_BIT && !is_src_msaa && !is_dst_msaa) {
@@ -2454,7 +2480,9 @@ bool Image::ScaleUp(bool ignore) {
             return false;
         }
     } else {
-        BlitScale(*scheduler, *original_image, *scaled_image, info, aspect_mask, resolution);
+        BlitScale(*scheduler, *original_image, *scaled_image, info, aspect_mask, resolution, true,
+                  MaxwellToVK::EmulatedSnormTargetFormat(runtime->device, info.format) !=
+                      VK_FORMAT_UNDEFINED);
     }
     return true;
 }
@@ -2483,7 +2511,9 @@ bool Image::ScaleDown(bool ignore) {
             return false;
         }
     } else {
-        BlitScale(*scheduler, *scaled_image, *original_image, info, aspect_mask, resolution, false);
+        BlitScale(*scheduler, *scaled_image, *original_image, info, aspect_mask, resolution, false,
+                  MaxwellToVK::EmulatedSnormTargetFormat(runtime->device, info.format) !=
+                      VK_FORMAT_UNDEFINED);
     }
     return true;
 }
@@ -2567,8 +2597,13 @@ bool Image::NeedsScaleHelper() const {
         return true;
     }
     static constexpr auto OPTIMAL_FORMAT = FormatType::Optimal;
-    const auto vk_format =
+    auto vk_format =
         MaxwellToVK::SurfaceFormat(device, OPTIMAL_FORMAT, false, info.format).format;
+    if (const VkFormat sint_format = MaxwellToVK::EmulatedSnormTargetFormat(device, info.format);
+        sint_format != VK_FORMAT_UNDEFINED) {
+        // The helper's float output can't write SINT targets; blit the image's own format
+        vk_format = sint_format;
+    }
     const auto blit_usage = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
     const bool needs_blit_helper = !device.IsFormatSupported(vk_format, blit_usage, OPTIMAL_FORMAT);
     return needs_blit_helper;
@@ -2599,6 +2634,11 @@ ImageView::ImageView(TextureCacheRuntime& runtime, const VideoCommon::ImageViewI
         }
     }
     auto format_info = MaxwellToVK::SurfaceFormat(*device, FormatType::Optimal, true, format);
+    const VkFormat emulated_target_format = MaxwellToVK::EmulatedSnormTargetFormat(*device, format);
+    if (emulated_target_format != VK_FORMAT_UNDEFINED) {
+        // SNORM views only sample; the SINT render target view below is the one rendered to
+        format_info.attachable = false;
+    }
     if (device->ApiVersion() >= VK_API_VERSION_1_3) {
         const VkFormatProperties3 properties3 =
             device->GetPhysical().GetFormatProperties3(format_info.format);
@@ -2687,6 +2727,24 @@ ImageView::ImageView(TextureCacheRuntime& runtime, const VideoCommon::ImageViewI
     case VideoCommon::ImageViewType::Buffer:
         ASSERT(false);
         break;
+    }
+    if (emulated_target_format != VK_FORMAT_UNDEFINED && info.IsRenderTarget() && render_target) {
+        static constexpr VkImageViewUsageCreateInfo target_usage{
+            .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
+            .pNext = nullptr,
+            .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+        };
+        VkImageViewCreateInfo ci{create_info};
+        ci.pNext = &target_usage;
+        ci.format = emulated_target_format;
+        ci.components = {};
+        ci.viewType = info.type == VideoCommon::ImageViewType::e3D ? VK_IMAGE_VIEW_TYPE_3D
+                      : info.type == VideoCommon::ImageViewType::e1D ||
+                              info.type == VideoCommon::ImageViewType::e1DArray
+                          ? VK_IMAGE_VIEW_TYPE_1D_ARRAY
+                          : VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+        emulated_render_target = device->GetLogical().CreateImageView(ci);
+        render_target = *emulated_render_target;
     }
 }
 

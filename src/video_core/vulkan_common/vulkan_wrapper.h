@@ -131,6 +131,10 @@ private:
     VkResult result;
 };
 
+/// Runs pipeline compiles on threads with a large stack and a signal stack, so a driver compiler
+/// that recurses deeply neither overflows nor becomes unrecoverable when it crashes.
+void SetLargeCompileStack(bool enabled);
+
 /// Throws a Vulkan exception if result is not success.
 inline void Check(VkResult result) {
     if (result != VK_SUCCESS) {

@@ -1178,8 +1178,14 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass) {
         for (size_t i = 0; i < mask_table.size(); ++i) {
             write_mask |= mask[i] ? mask_table[i] : 0;
         }
+        // Emulated SNORM8 targets are SINT images, which can't blend
+        const bool integer_target =
+            MaxwellToVK::EmulatedSnormTargetFormat(
+                device, VideoCore::Surface::PixelFormatFromRenderTargetFormat(
+                            static_cast<Tegra::RenderTargetFormat>(
+                                key.state.color_formats[index]))) != VK_FORMAT_UNDEFINED;
         cb_attachments.push_back({
-            .blendEnable = blend.enable != 0,
+            .blendEnable = blend.enable != 0 && !integer_target,
             .srcColorBlendFactor = MaxwellToVK::BlendFactor(blend.SourceRGBFactor(), device.SupportsDualSrcBlend()),
             .dstColorBlendFactor = MaxwellToVK::BlendFactor(blend.DestRGBFactor(), device.SupportsDualSrcBlend()),
             .colorBlendOp = MaxwellToVK::BlendEquation(blend.EquationRGB()),

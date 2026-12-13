@@ -54,6 +54,7 @@ extern "C" {
 #include "common/android/multiplayer/multiplayer.h"
 #include "common/android/android_common.h"
 #include "common/android/id_cache.h"
+#include "common/crash_guard.h"
 #include "common/dynamic_library.h"
 #include "common/fs/fs_util.h"
 #include "common/fs/path_util.h"
@@ -433,6 +434,10 @@ void LogFatalSignal(int sig, siginfo_t* info, void* raw_context) {
     LOG_CRITICAL(Frontend, "Fatal signal {} code {} at {}+0x{:x} fault address 0x{:x}", sig,
                  info ? info->si_code : 0, module, offset,
                  info ? reinterpret_cast<uintptr_t>(info->si_addr) : 0);
+    // The Maleoon shader compiler aborts instead of faulting; unwind out of a guarded driver call
+    if (sig == SIGABRT) {
+        Common::CrashGuard::TryRecover();
+    }
     signal(sig, SIG_DFL);
     raise(sig);
 }

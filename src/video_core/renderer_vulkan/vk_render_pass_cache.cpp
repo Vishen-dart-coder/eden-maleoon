@@ -57,9 +57,13 @@ using VideoCore::Surface::SurfaceType;
             const bool has_stencil = surface_type == SurfaceType::DepthStencil ||
                                      surface_type == SurfaceType::Stencil;
 
+            VkFormat vk_format = MaxwellToVK::EmulatedSnormTargetFormat(device, format);
+            if (vk_format == VK_FORMAT_UNDEFINED) {
+                vk_format = SurfaceFormat(device, FormatType::Optimal, true, format).format;
+            }
             return {
                 .flags = {},
-                .format = SurfaceFormat(device, FormatType::Optimal, true, format).format,
+                .format = vk_format,
                 .samples = samples,
                 .loadOp = load_op,
                 .storeOp = store_op,

@@ -380,7 +380,11 @@ class InputOverlay(context: Context, attrs: AttributeSet?) :
             motionEvent == MotionEvent.ACTION_UP || motionEvent == MotionEvent.ACTION_POINTER_UP
 
         if (isActionDown && !isTouchInputConsumed(pointerId)) {
-            NativeInput.onTouchPressed(pointerId, xPosition.toFloat(), yPosition.toFloat())
+            NativeInput.onTouchPressed(
+                pointerId,
+                xPosition * NativeInput.touchScaleX,
+                yPosition * NativeInput.touchScaleY
+            )
         }
 
         if (isActionMove) {
@@ -389,7 +393,11 @@ class InputOverlay(context: Context, attrs: AttributeSet?) :
                 if (isTouchInputConsumed(fingerId)) {
                     continue
                 }
-                NativeInput.onTouchMoved(fingerId, event.getX(i), event.getY(i))
+                NativeInput.onTouchMoved(
+                    fingerId,
+                    event.getX(i) * NativeInput.touchScaleX,
+                    event.getY(i) * NativeInput.touchScaleY
+                )
             }
         }
 

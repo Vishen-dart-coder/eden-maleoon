@@ -111,6 +111,8 @@ struct RuntimeInfo {
 
     /// Output types for each color attachment
     std::array<AttributeType, 8> color_output_types{};
+    /// Color outputs whose float values are converted to 8-bit SNORM integers (one bit per target)
+    u8 snorm8_color_outputs{};
 
     /// Dual source blending
     bool dual_source_blend{};

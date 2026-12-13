@@ -38,6 +38,7 @@
 #include "video_core/renderer_vulkan/vk_compute_pipeline.h"
 #include "video_core/renderer_vulkan/vk_descriptor_pool.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
+#include "video_core/renderer_vulkan/vk_frame_stats.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 #include "video_core/renderer_vulkan/vk_update_descriptor.h"
@@ -289,9 +290,27 @@ Shader::RuntimeInfo MakeRuntimeInfo(std::span<const Shader::IR::Program> program
         info.alpha_test_func = MaxwellToCompareFunction(
             key.state.UnpackComparisonOp(key.state.alpha_test_func.Value()));
         info.alpha_test_reference = std::bit_cast<float>(key.state.alpha_test_ref);
+        if (device.IsHuawei() && key.state.alpha_to_coverage_enabled != 0 &&
+            key.state.msaa_mode == Tegra::Texture::MsaaMode::Msaa1x1 &&
+            info.alpha_test_func == Shader::CompareFunction::Always) {
+            // Maleoon ignores alpha-to-coverage at one sample; drop fully transparent fragments
+            info.alpha_test_func = Shader::CompareFunction::Greater;
+            info.alpha_test_reference = 0.0f;
+        }
 
         info.dual_source_blend = key.state.attachment0_dual_source_blend != 0;
 
+        if (device.IsHuawei()) {
+            for (size_t i = 0; i < 8; ++i) {
+                const auto format = static_cast<Tegra::RenderTargetFormat>(key.state.color_formats[i]);
+                const auto pixel_format = VideoCore::Surface::PixelFormatFromRenderTargetFormat(format);
+                if (MaxwellToVK::EmulatedSnormTargetFormat(device, pixel_format) !=
+                    VK_FORMAT_UNDEFINED) {
+                    info.color_output_types[i] = Shader::AttributeType::SignedInt;
+                    info.snorm8_color_outputs |= static_cast<u8>(1U << i);
+                }
+            }
+        }
         if (device.IsMoltenVK()) {
             for (size_t i = 0; i < 8; ++i) {
                 const auto format = static_cast<Tegra::RenderTargetFormat>(key.state.color_formats[i]);
@@ -547,6 +566,10 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
         // The compiler dereferences a null pointer when a geometry shader reads gl_Position from
         // a bare built-in array; it expects the gl_PerVertex block form.
         profile.has_broken_spirv_position_input = true;
+        // Reports from Maleoon ports: FMin/FMax pass NaN through (smearing motion-blurred
+        // frames), and non-array cube depth compares read a vec3 coordinate as all ones.
+        profile.need_nan_aware_min_max = true;
+        profile.has_broken_cube_dref_coords = true;
         profile.support_int8 = false;
         profile.support_uniform_and_storage_buffer_8bit = false;
         profile.support_storage_buffer_8bit = false;
@@ -557,6 +580,8 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
         profile.support_int64_atomics = false;
         profile.support_shared_int64_atomics = false;
         profile.support_float_controls = false;
+        // Demoted invocations still wrote outputs in DXVK's Maleoon tests; use OpKill
+        profile.support_demote_to_helper_invocation = false;
         profile.has_broken_no_contraction = true;
         profile.has_broken_phi = true;
         profile.support_explicit_workgroup_layout = false;
@@ -685,6 +710,7 @@ ComputePipeline* PipelineCache::CurrentComputePipeline() {
     if (!is_new) {
         return pipeline.get();
     }
+    FrameStats::Add(FrameStats::ComputePipelines);
     pipeline = CreateComputePipeline(key, shader);
     return pipeline.get();
 }
@@ -914,6 +940,7 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineSlowPath() {
     const auto [pair, is_new]{graphics_cache.try_emplace(graphics_key)};
     auto& pipeline{pair->second};
     if (is_new) {
+        FrameStats::Add(FrameStats::GraphicsPipelines);
         pipeline = CreateGraphicsPipeline();
     }
     if (!pipeline) {
