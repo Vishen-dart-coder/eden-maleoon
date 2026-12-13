@@ -308,6 +308,8 @@ Shader::RuntimeInfo MakeRuntimeInfo(std::span<const Shader::IR::Program> program
                     VK_FORMAT_UNDEFINED) {
                     info.color_output_types[i] = Shader::AttributeType::SignedInt;
                     info.snorm8_color_outputs |= static_cast<u8>(1U << i);
+                } else if (MaxwellToVK::IsSnormFloatTarget(device, pixel_format)) {
+                    info.snorm_float_color_outputs |= static_cast<u8>(1U << i);
                 }
             }
         }

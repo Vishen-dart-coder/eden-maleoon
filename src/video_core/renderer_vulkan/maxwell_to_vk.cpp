@@ -413,6 +413,23 @@ VkFormat EmulatedSnormTargetFormat(const Device& device, PixelFormat pixel_forma
     return sint_format;
 }
 
+bool IsSnormFloatTarget(const Device& device, PixelFormat pixel_format) {
+    if (!device.IsHuawei()) {
+        return false;
+    }
+    switch (pixel_format) {
+    case PixelFormat::R16_SNORM:
+    case PixelFormat::R16G16_SNORM:
+    case PixelFormat::R16G16B16A16_SNORM:
+        break;
+    default:
+        return false;
+    }
+    const auto tuple = SurfaceFormat(device, FormatType::Optimal, true, pixel_format);
+    return tuple.format == VK_FORMAT_R16_SFLOAT || tuple.format == VK_FORMAT_R16G16_SFLOAT ||
+           tuple.format == VK_FORMAT_R16G16B16A16_SFLOAT;
+}
+
 VkShaderStageFlagBits ShaderStage(Shader::Stage stage) {
     switch (stage) {
     case Shader::Stage::VertexA:
