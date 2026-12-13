@@ -97,6 +97,8 @@ struct Profile {
     bool has_broken_fp32_denorm_flush{};
     /// Driver shader compiler crashes on NoContraction decorations
     bool has_broken_no_contraction{};
+    /// NoContraction is also left out of fragment (bit 0) or other (bit 1) stages
+    u32 skip_no_contraction_stages{};
     bool has_broken_phi{};
     /// Dynamic vec4 indexing is broken on some OpenGL drivers
     bool has_gl_component_indexing_bug{};

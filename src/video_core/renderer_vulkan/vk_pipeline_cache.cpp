@@ -595,7 +595,8 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
         profile.support_int64_atomics = false;
         profile.support_shared_int64_atomics = false;
         profile.support_float_controls = false;
-        profile.has_broken_no_contraction = true;
+        // NoContraction stays: without it the driver fuses multiply-adds, and the changed
+        // rounding blows out lighting (white, overexposed ground in Super Mario Odyssey).
         profile.has_broken_phi = true;
         profile.support_explicit_workgroup_layout = false;
         profile.support_workgroup_layout_8bit_access = false;
@@ -614,8 +615,17 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
         case 2:
             profile.need_nan_aware_min_max = false;
             break;
-        case 3:
-            profile.has_broken_no_contraction = false;
+        case 7:
+            // Old behaviour, for shaders the compiler can't build with NoContraction
+            profile.has_broken_no_contraction = true;
+            break;
+        case 8:
+            // Strict float math in vertex stages only
+            profile.skip_no_contraction_stages = 1;
+            break;
+        case 9:
+            // Strict float math in fragment shaders only
+            profile.skip_no_contraction_stages = 2;
             break;
         case 4:
             profile.has_broken_phi = false;

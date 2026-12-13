@@ -119,6 +119,9 @@
         <item>@string/maleoon_test_4</item>
         <item>@string/maleoon_test_5</item>
         <item>@string/maleoon_test_6</item>
+        <item>@string/maleoon_test_7</item>
+        <item>@string/maleoon_test_8</item>
+        <item>@string/maleoon_test_9</item>
     </string-array>
 
     <integer-array name="maleoonTestModeValues">
@@ -129,6 +132,9 @@
         <item>4</item>
         <item>5</item>
         <item>6</item>
+        <item>7</item>
+        <item>8</item>
+        <item>9</item>
     </integer-array>
 
     <string-array name="vramUsageMethodNames">

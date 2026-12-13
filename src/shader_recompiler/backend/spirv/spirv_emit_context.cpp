@@ -1624,7 +1624,8 @@ void EmitContext::DefineOutputs(const IR::Program& program) {
     if (runtime_info.convert_depth_mode || info.stores.AnyComponent(IR::Attribute::PositionX) ||
         stage == Stage::VertexB) {
         output_position = DefineOutput(*this, F32[4], invocations, spv::BuiltIn::Position);
-        if (profile.has_broken_no_contraction && stage == Stage::VertexB) {
+        if ((profile.has_broken_no_contraction || (profile.skip_no_contraction_stages & 2) != 0) &&
+            stage == Stage::VertexB) {
             // NoContraction can't be used on this compiler, so passes that draw the same
             // geometry may round positions differently and fight over depth. Invariant makes
             // the position math match between shaders.

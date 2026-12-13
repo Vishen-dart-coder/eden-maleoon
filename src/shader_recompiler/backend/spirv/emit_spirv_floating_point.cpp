@@ -12,7 +12,9 @@ namespace {
 Id Decorate(EmitContext& ctx, IR::Inst* inst, Id op) {
     const auto flags{inst->Flags<IR::FpControl>()};
     if (flags.no_contraction) {
-        if (!ctx.profile.has_broken_no_contraction) {
+        const u32 stage_bit{ctx.stage == Stage::Fragment ? 1u : 2u};
+        if (!ctx.profile.has_broken_no_contraction &&
+            (ctx.profile.skip_no_contraction_stages & stage_bit) == 0) {
             ctx.Decorate(op, spv::Decoration::NoContraction);
         }
     }
