@@ -115,6 +115,8 @@ struct RuntimeInfo {
     u8 snorm8_color_outputs{};
     /// Float outputs written to SNORM targets backed by float images, clamped to [-1, 1]
     u8 snorm_float_color_outputs{};
+    /// Float outputs written to half-float targets, with NaN replaced and infinity capped
+    u8 half_float_color_outputs{};
 
     /// Dual source blending
     bool dual_source_blend{};
