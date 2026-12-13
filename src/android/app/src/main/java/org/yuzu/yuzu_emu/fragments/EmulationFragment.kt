@@ -1112,7 +1112,6 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
                 binding.drawerLayout
                     .setDrawerLockMode(DrawerLayout.LOCK_MODE_LOCKED_CLOSED)
                 ViewUtils.hideView(binding.surfaceInputOverlay)
-                ViewUtils.showView(binding.loadingIndicator)
 
                 game?.let { loadBootAssets(it.path) }
             }

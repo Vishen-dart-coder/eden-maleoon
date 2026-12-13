@@ -685,6 +685,12 @@ void RasterizerVulkan::Clear(u32 layer_count) {
                                       : std::clamp(regs.clear_color[i], -1.0f, 1.0f);
                 clear_value.color.int32[i] = static_cast<s32>(std::nearbyint(value * 127.0f));
             }
+        } else if (MaxwellToVK::IsSnormFloatTarget(device, format)) {
+            for (size_t i = 0; i < 4; i++) {
+                clear_value.color.float32[i] = std::isnan(regs.clear_color[i])
+                                                   ? 0.0f
+                                                   : std::clamp(regs.clear_color[i], -1.0f, 1.0f);
+            }
         } else if (!is_integer) {
             std::memcpy(clear_value.color.float32, regs.clear_color.data(), regs.clear_color.size() * sizeof(f32));
         } else if (!is_signed) {

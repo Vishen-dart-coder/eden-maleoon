@@ -54,6 +54,9 @@ struct FormatInfo {
  */
 [[nodiscard]] VkFormat EmulatedSnormTargetFormat(const Device& device, PixelFormat pixel_format);
 
+/// True when a 16-bit SNORM render target is backed by a float image, which doesn't clamp writes
+[[nodiscard]] bool IsSnormFloatTarget(const Device& device, PixelFormat pixel_format);
+
 VkShaderStageFlagBits ShaderStage(Shader::Stage stage);
 
 VkPrimitiveTopology PrimitiveTopology(const Device& device, Maxwell::PrimitiveTopology topology);
