@@ -311,6 +311,8 @@ Shader::RuntimeInfo MakeRuntimeInfo(std::span<const Shader::IR::Program> program
                     VK_FORMAT_UNDEFINED) {
                     info.color_output_types[i] = Shader::AttributeType::SignedInt;
                     info.snorm8_color_outputs |= static_cast<u8>(1U << i);
+                } else if (Settings::values.maleoon_test_mode.GetValue() == 5) {
+                    // Test mode: no float output clamps
                 } else if (MaxwellToVK::IsSnormFloatTarget(device, pixel_format)) {
                     info.snorm_float_color_outputs |= static_cast<u8>(1U << i);
                 } else if (pixel_format == VideoCore::Surface::PixelFormat::R16G16B16A16_FLOAT ||
@@ -608,6 +610,22 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
         profile.support_storage_image_array_nonuniform_indexing = false;
         profile.support_uniform_texel_buffer_array_nonuniform_indexing = false;
         profile.support_storage_texel_buffer_array_nonuniform_indexing = false;
+        switch (Settings::values.maleoon_test_mode.GetValue()) {
+        case 2:
+            profile.need_nan_aware_min_max = false;
+            break;
+        case 3:
+            profile.has_broken_no_contraction = false;
+            break;
+        case 4:
+            profile.has_broken_phi = false;
+            break;
+        default:
+            break;
+        }
+        if (const int mode = Settings::values.maleoon_test_mode.GetValue(); mode != 0) {
+            LOG_WARNING(Render_Vulkan, "Huawei Maleoon: test mode {}", mode);
+        }
         host_info.support_float16 = false;
         host_info.support_float64 = false;
         host_info.support_int64 = false;

@@ -570,7 +570,10 @@ void RasterizerVulkan::Clear(u32 layer_count) {
     const Framebuffer* const framebuffer = texture_cache.GetFramebuffer();
     const VkExtent2D render_area = framebuffer->RenderArea();
 
-    constexpr bool ENABLE_DEFERRED_CLEAR = true;
+    // Test modes 1 and 6 clear inside the render pass instead of through its load operation
+    const int maleoon_test_mode =
+        device.IsHuawei() ? Settings::values.maleoon_test_mode.GetValue() : 0;
+    const bool ENABLE_DEFERRED_CLEAR = maleoon_test_mode != 1 && maleoon_test_mode != 6;
     bool color_full_channels = regs.clear_surface.R && regs.clear_surface.G &&
                                regs.clear_surface.B && regs.clear_surface.A;
     const auto clear_rt_guest_format = regs.rt[regs.clear_surface.RT].format;
@@ -669,7 +672,7 @@ void RasterizerVulkan::Clear(u32 layer_count) {
                                  (!use_color || color_full_channels) && ds_deferrable;
     // Maleoon drivers are reported to apply only the first vkCmdClearAttachments of a render
     // pass: record one call per Clear and start a new pass for the next one.
-    const bool huawei_clear = device.IsHuawei();
+    const bool huawei_clear = device.IsHuawei() && maleoon_test_mode != 6;
     if (!can_defer_clear) {
         if (huawei_clear && scheduler.HasClearInRenderPass()) {
             scheduler.RequestOutsideRenderPassOperationContext();
