@@ -500,10 +500,13 @@ void EmitSetFragColor(EmitContext& ctx, u32 index, u32 component, Id value) {
             return;
         }
         if ((ctx.runtime_info.half_float_color_outputs >> index) & 1) {
-            // Keep NaN and infinity out of HDR targets, where bloom and temporal passes spread them
+            // Keep NaN and infinity out of HDR targets, where bloom and temporal passes spread them.
+            // Unsigned targets can't hold negatives, which the driver doesn't turn into 0.
+            const bool is_unsigned{((ctx.runtime_info.unsigned_float_color_outputs >> index) & 1) != 0};
             const Id clamped{ctx.OpNMin(
-                ctx.F32[1], ctx.OpNMax(ctx.F32[1], value, ctx.Const(-65504.0f)),
-                ctx.Const(65504.0f))};
+                ctx.F32[1],
+                ctx.OpNMax(ctx.F32[1], value, ctx.Const(is_unsigned ? 0.0f : -65504.0f)),
+                ctx.Const(is_unsigned ? 65024.0f : 65504.0f))};
             const Id is_nan{ctx.OpIsNan(ctx.U1, value)};
             ctx.OpStore(pointer, ctx.OpSelect(ctx.F32[1], is_nan, ctx.Const(0.0f), clamped));
             return;
