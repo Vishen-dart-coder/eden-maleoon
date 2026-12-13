@@ -47,6 +47,13 @@ struct FormatInfo {
 [[nodiscard]] FormatInfo SurfaceFormat(const Device& device, FormatType format_type, bool with_srgb,
                                        PixelFormat pixel_format);
 
+/**
+ * Huawei can sample 8-bit SNORM but cannot render into it. Images of these formats are created
+ * with the SINT format of the same bits; render target views use it and fragment shaders convert
+ * their output. Returns that SINT format, or VK_FORMAT_UNDEFINED when no emulation is needed.
+ */
+[[nodiscard]] VkFormat EmulatedSnormTargetFormat(const Device& device, PixelFormat pixel_format);
+
 VkShaderStageFlagBits ShaderStage(Shader::Stage stage);
 
 VkPrimitiveTopology PrimitiveTopology(const Device& device, Maxwell::PrimitiveTopology topology);

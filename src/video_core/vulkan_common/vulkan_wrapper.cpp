@@ -16,6 +16,10 @@
 #include <array>
 #include <chrono>
 #include <mutex>
+#if defined(__linux__)
+#include <pthread.h>
+#include <signal.h>
+#endif
 #include "common/crash_guard.h"
 #include "common/common_types.h"
 #include "common/logging.h"
@@ -814,25 +818,90 @@ void ReleaseCompileSlot(int slot) {
     g_compile_slot_start[slot].store(0, std::memory_order_release);
     g_compile_slots[slot].unlock();
 }
-} // Anonymous namespace
 
-Pipeline Device::CreateGraphicsPipeline(const VkGraphicsPipelineCreateInfo& ci, VkPipelineCache cache) const {
-    VkPipeline object = VK_NULL_HANDLE;
-    VkResult result = VK_ERROR_INITIALIZATION_FAILED;
-    {
-        // Some drivers (Huawei Maleoon) crash inside their shader compiler; recover and treat
-        // the pipeline as failed so emulation continues without it.
+std::atomic<bool> g_large_compile_stack{false};
+
+/// Calls compile() inside a crash guard. Returns false when the driver crashed in it.
+template <typename Func>
+bool GuardedCompile(Func&& compile) {
+    const auto guarded = [&compile]() -> bool {
         sigjmp_buf env;
         const int slot = AcquireCompileSlot();
         if (sigsetjmp(env, 1) == 0) {
             Common::CrashGuard::Enter(&env);
+            compile();
+            Common::CrashGuard::Leave();
+            ReleaseCompileSlot(slot);
+            return true;
+        }
+        Common::CrashGuard::Leave();
+        ReleaseCompileSlot(slot);
+        return false;
+    };
+#if defined(__linux__)
+    if (g_large_compile_stack.load(std::memory_order_relaxed)) {
+        constexpr size_t COMPILE_STACK_SIZE = 16 * 1024 * 1024;
+        constexpr size_t SIGNAL_STACK_SIZE = 256 * 1024;
+        struct Job {
+            const decltype(guarded)* run;
+            bool ok;
+        } job{&guarded, false};
+        const auto entry = [](void* arg) -> void* {
+            auto* const job = static_cast<Job*>(arg);
+            const auto signal_stack = std::make_unique<u8[]>(SIGNAL_STACK_SIZE);
+            stack_t ss{};
+            ss.ss_sp = signal_stack.get();
+            ss.ss_size = SIGNAL_STACK_SIZE;
+            sigaltstack(&ss, nullptr);
+            job->ok = (*job->run)();
+            ss.ss_flags = SS_DISABLE;
+            sigaltstack(&ss, nullptr);
+            return nullptr;
+        };
+        pthread_attr_t attr;
+        if (pthread_attr_init(&attr) == 0) {
+            pthread_t thread;
+            pthread_attr_setstacksize(&attr, COMPILE_STACK_SIZE);
+            const int error = pthread_create(&thread, &attr, entry, &job);
+            pthread_attr_destroy(&attr);
+            if (error == 0) {
+                pthread_join(thread, nullptr);
+                return job.ok;
+            }
+        }
+    }
+#endif
+    return guarded();
+}
+} // Anonymous namespace
+
+void SetLargeCompileStack(bool enabled) {
+    g_large_compile_stack.store(enabled, std::memory_order_relaxed);
+}
+
+static bool IsTransientOutOfMemory(VkResult result) {
+    return result == VK_ERROR_OUT_OF_HOST_MEMORY || result == VK_ERROR_OUT_OF_DEVICE_MEMORY;
+}
+
+Pipeline Device::CreateGraphicsPipeline(const VkGraphicsPipelineCreateInfo& ci, VkPipelineCache cache) const {
+    VkPipeline object = VK_NULL_HANDLE;
+    VkResult result = VK_ERROR_INITIALIZATION_FAILED;
+    // Some drivers (Huawei Maleoon) crash inside their shader compiler; recover and treat
+    // the pipeline as failed so emulation continues without it.
+    if (!GuardedCompile([&] {
             result = dld->vkCreateGraphicsPipelines(handle, cache, 1, &ci, nullptr, &object);
-            Common::CrashGuard::Leave();
-            ReleaseCompileSlot(slot);
-        } else {
-            Common::CrashGuard::Leave();
-            ReleaseCompileSlot(slot);
-            LOG_ERROR(Render_Vulkan, "Driver crashed compiling a graphics pipeline, skipping it");
+        })) {
+        LOG_ERROR(Render_Vulkan, "Driver crashed compiling a graphics pipeline, skipping it");
+        throw Exception(VK_ERROR_INITIALIZATION_FAILED);
+    }
+    if (g_large_compile_stack && IsTransientOutOfMemory(result)) {
+        // Maleoon sometimes reports spurious out-of-memory; retry once without the cache
+        LOG_WARNING(Render_Vulkan, "graphics pipeline compile returned {}, retrying",
+                    static_cast<int>(result));
+        object = VK_NULL_HANDLE;
+        if (!GuardedCompile([&] {
+                result = dld->vkCreateGraphicsPipelines(handle, VK_NULL_HANDLE, 1, &ci, nullptr, &object);
+            })) {
             throw Exception(VK_ERROR_INITIALIZATION_FAILED);
         }
     }
@@ -849,18 +918,20 @@ Pipeline Device::CreateComputePipeline(const VkComputePipelineCreateInfo& ci,
                                        VkPipelineCache cache) const {
     VkPipeline object = VK_NULL_HANDLE;
     VkResult result = VK_ERROR_INITIALIZATION_FAILED;
-    {
-        sigjmp_buf env;
-        const int slot = AcquireCompileSlot();
-        if (sigsetjmp(env, 1) == 0) {
-            Common::CrashGuard::Enter(&env);
+    if (!GuardedCompile([&] {
             result = dld->vkCreateComputePipelines(handle, cache, 1, &ci, nullptr, &object);
-            Common::CrashGuard::Leave();
-            ReleaseCompileSlot(slot);
-        } else {
-            Common::CrashGuard::Leave();
-            ReleaseCompileSlot(slot);
-            LOG_ERROR(Render_Vulkan, "Driver crashed compiling a compute pipeline, skipping it");
+        })) {
+        LOG_ERROR(Render_Vulkan, "Driver crashed compiling a compute pipeline, skipping it");
+        throw Exception(VK_ERROR_INITIALIZATION_FAILED);
+    }
+    if (g_large_compile_stack && IsTransientOutOfMemory(result)) {
+        // Maleoon sometimes reports spurious out-of-memory; retry once without the cache
+        LOG_WARNING(Render_Vulkan, "compute pipeline compile returned {}, retrying",
+                    static_cast<int>(result));
+        object = VK_NULL_HANDLE;
+        if (!GuardedCompile([&] {
+                result = dld->vkCreateComputePipelines(handle, VK_NULL_HANDLE, 1, &ci, nullptr, &object);
+            })) {
             throw Exception(VK_ERROR_INITIALIZATION_FAILED);
         }
     }

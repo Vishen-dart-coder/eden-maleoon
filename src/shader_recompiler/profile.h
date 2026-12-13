@@ -83,6 +83,10 @@ struct Profile {
     bool has_broken_spirv_clamp{};
     /// The Position builtin needs to be wrapped in a struct when used as an input
     bool has_broken_spirv_position_input{};
+    /// Use NMin/NMax/NClamp so a NaN operand gives the other operand, as on Maxwell
+    bool need_nan_aware_min_max{};
+    /// Depth-compare samples of non-array cubes read a vec3 coordinate wrongly; pass a vec4
+    bool has_broken_cube_dref_coords{};
     /// Offset image operands with an unsigned type do not work
     bool has_broken_unsigned_image_offsets{};
     /// Signed instructions with unsigned data types are misinterpreted

@@ -750,6 +750,14 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
         onPhysicalControllerStateChanged(InputHandler.androidControllers.isNotEmpty())
 
         binding.surfaceEmulation.holder.addCallback(this)
+        binding.surfaceEmulation.addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
+            // A fixed buffer size does not follow the view: size it again when the view changes
+            if (r - l != oldR - oldL || b - t != oldB - oldT) {
+                val holder = binding.surfaceEmulation.holder
+                val frame = holder.surfaceFrame
+                applyHuaweiSurfaceSize(holder, frame.width(), frame.height())
+            }
+        }
         binding.doneControlConfig.setOnClickListener { stopConfiguringControls() }
 
         binding.drawerLayout.addDrawerListener(object : DrawerListener {
@@ -2049,6 +2057,10 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         Log.debug("[EmulationFragment] Surface changed. Resolution: " + width + "x" + height)
+        if (applyHuaweiSurfaceSize(holder, width, height)) {
+            // Another surfaceChanged follows with the smaller size
+            return
+        }
         if (!emulationStarted) {
             emulationStarted = true
 
@@ -2075,6 +2087,51 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
             emulationState.updateSurfaceReference(holder.surface)
         }
         updatePausedFrameVisibility()
+    }
+
+    /**
+     * On Huawei tablets the screen is far larger than the picture Eden draws at low resolution
+     * scales, and drawing the window at full size costs GPU time every frame. Draw it at the size
+     * the picture needs and let the display hardware scale it up. Returns true when the buffer
+     * size was changed.
+     */
+    private fun applyHuaweiSurfaceSize(holder: SurfaceHolder, width: Int, height: Int): Boolean {
+        if (!Build.MANUFACTURER.equals("HUAWEI", ignoreCase = true)) return false
+        val viewWidth = binding.surfaceEmulation.width
+        val viewHeight = binding.surfaceEmulation.height
+        if (viewWidth <= 0 || viewHeight <= 0) return false
+        val scale = when (IntSetting.RENDERER_RESOLUTION.getInt()) {
+            0 -> 0.25f
+            1 -> 0.5f
+            2 -> 0.75f
+            3 -> 1.0f
+            4 -> 1.25f
+            5 -> 1.5f
+            else -> 2.0f
+        }
+        val viewLong = maxOf(viewWidth, viewHeight)
+        val targetLong = (1920 * scale).toInt().coerceIn(1280, viewLong)
+        if (targetLong >= viewLong) {
+            NativeInput.touchScaleX = 1f
+            NativeInput.touchScaleY = 1f
+            if (width != viewWidth || height != viewHeight) {
+                holder.setSizeFromLayout()
+                return true
+            }
+            return false
+        }
+        val ratio = targetLong.toFloat() / viewLong
+        val targetWidth = (viewWidth * ratio).toInt() and 1.inv()
+        val targetHeight = (viewHeight * ratio).toInt() and 1.inv()
+        NativeInput.touchScaleX = targetWidth.toFloat() / viewWidth
+        NativeInput.touchScaleY = targetHeight.toFloat() / viewHeight
+        if (width == targetWidth && height == targetHeight) return false
+        Log.info(
+            "[EmulationFragment] Huawei: drawing at ${targetWidth}x$targetHeight, " +
+                "scaled to ${viewWidth}x$viewHeight by the display"
+        )
+        holder.setFixedSize(targetWidth, targetHeight)
+        return true
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {

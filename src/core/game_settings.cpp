@@ -45,6 +45,8 @@ static GPUVendor GetGPU(const std::string& gpu_vendor_string) {
         // ARM / Mali
         {"Mali",      GPUVendor::ARM},
         {"PanVK",     GPUVendor::ARM},
+        // Huawei / Maleoon
+        {"Maleoon",   GPUVendor::Huawei},
         // Imagination / PowerVR
         {"PowerVR",   GPUVendor::Imagination},
         {"PVR",       GPUVendor::Imagination},

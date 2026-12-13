@@ -99,6 +99,16 @@ object NativeInput {
     external fun onRemoveNfcTag()
 
     /**
+     * Window buffer size divided by view size. Touches arrive in view pixels, the emulator maps
+     * them with the buffer's size, so they are scaled when the buffer is smaller than the view.
+     */
+    @Volatile
+    var touchScaleX = 1f
+
+    @Volatile
+    var touchScaleY = 1f
+
+    /**
      * Handles touch press events.
      * @param fingerId The finger id corresponding to this event.
      * @param xAxis The value of the x-axis on the touchscreen.

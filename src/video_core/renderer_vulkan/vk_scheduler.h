@@ -77,6 +77,15 @@ public:
         return state.renderpass != VK_NULL_HANDLE;
     }
 
+    /// Returns true when vkCmdClearAttachments was already recorded in the active render pass.
+    bool HasClearInRenderPass() const {
+        return state.renderpass != VK_NULL_HANDLE && state.cleared_in_pass;
+    }
+
+    void MarkClearInRenderPass() {
+        state.cleared_in_pass = true;
+    }
+
     /// Update the pipeline to the current execution context.
     bool UpdateGraphicsPipeline(GraphicsPipeline* pipeline);
 
@@ -262,6 +271,7 @@ private:
         bool is_rescaling = false;
         bool rescaling_defined = false;
         bool needs_state_enable_refresh = false;
+        bool cleared_in_pass = false;
         u32 descriptor_buffer_chunk = 0;
         bool descriptor_buffer_bound = false;
     };

@@ -6,8 +6,11 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <cmath>
 #include <memory>
 #include <mutex>
+#include <optional>
 
 #include <format>
 
@@ -30,6 +33,7 @@
 #include "video_core/renderer_vulkan/vk_buffer_cache.h"
 #include "video_core/renderer_vulkan/vk_compute_pipeline.h"
 #include "video_core/renderer_vulkan/vk_descriptor_pool.h"
+#include "video_core/renderer_vulkan/vk_frame_stats.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_query_cache.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
@@ -236,6 +240,7 @@ RasterizerVulkan::~RasterizerVulkan() {
 
 template <typename Func>
 void RasterizerVulkan::PrepareDraw(bool is_indexed, Func&& draw_func) {
+    FrameStats::Add(FrameStats::Draws);
 
     SCOPE_EXIT {
         gpu.TickWork();
@@ -450,6 +455,7 @@ void RasterizerVulkan::DrawIndirect() {
 }
 
 void RasterizerVulkan::DrawTexture() {
+    FrameStats::Add(FrameStats::Draws);
 
     SCOPE_EXIT {
         gpu.TickWork();
@@ -524,6 +530,7 @@ void RasterizerVulkan::DrawTexture() {
 }
 
 void RasterizerVulkan::Clear(u32 layer_count) {
+    FrameStats::Add(FrameStats::Clears);
     FlushWork();
     gpu_memory->FlushCaching();
 
@@ -542,8 +549,24 @@ void RasterizerVulkan::Clear(u32 layer_count) {
     const VkExtent2D render_area = framebuffer->RenderArea();
 
     constexpr bool ENABLE_DEFERRED_CLEAR = true;
-    const bool color_full_channels = regs.clear_surface.R && regs.clear_surface.G &&
-                                     regs.clear_surface.B && regs.clear_surface.A;
+    bool color_full_channels = regs.clear_surface.R && regs.clear_surface.G &&
+                               regs.clear_surface.B && regs.clear_surface.A;
+    const auto clear_rt_format =
+        VideoCore::Surface::PixelFormatFromRenderTargetFormat(regs.rt[regs.clear_surface.RT].format);
+    const bool emulated_snorm_target =
+        use_color &&
+        MaxwellToVK::EmulatedSnormTargetFormat(device, clear_rt_format) != VK_FORMAT_UNDEFINED;
+    if (emulated_snorm_target && !color_full_channels) {
+        // Masked clears use a float shader, which can't write the SINT image; a mask covering
+        // every channel the format has is a full clear
+        const u32 components = clear_rt_format == VideoCore::Surface::PixelFormat::R8_SNORM    ? 1
+                               : clear_rt_format == VideoCore::Surface::PixelFormat::R8G8_SNORM ? 2
+                                                                                                : 4;
+        const u32 mask = regs.clear_surface.R | regs.clear_surface.G << 1 |
+                         regs.clear_surface.B << 2 | regs.clear_surface.A << 3;
+        const u32 needed = (1U << components) - 1;
+        color_full_channels = (mask & needed) == needed;
+    }
     const bool stencil_partial = use_stencil && framebuffer->HasAspectStencilBit() &&
                                  regs.stencil_front_mask != 0xFF && regs.stencil_front_mask != 0;
     const bool ds_used = use_depth || use_stencil;
@@ -619,9 +642,29 @@ void RasterizerVulkan::Clear(u32 layer_count) {
                                  regs.clear_surface.layer == 0 &&
                                  !scheduler.IsRenderPassActive() &&
                                  (!use_color || color_full_channels) && ds_deferrable;
+    // Maleoon drivers are reported to apply only the first vkCmdClearAttachments of a render
+    // pass: record one call per Clear and start a new pass for the next one.
+    const bool huawei_clear = device.IsHuawei();
     if (!can_defer_clear) {
+        if (huawei_clear && scheduler.HasClearInRenderPass()) {
+            scheduler.RequestOutsideRenderPassOperationContext();
+        }
         scheduler.RequestRenderpass(framebuffer);
     }
+    std::optional<VkClearAttachment> pending_color_clear;
+    const auto record_pending_color_clear = [&] {
+        if (!pending_color_clear) {
+            return;
+        }
+        scheduler.Record([attachment = *pending_color_clear, clear_rect](vk::CommandBuffer cmdbuf) {
+            cmdbuf.ClearAttachments(attachment, clear_rect);
+        });
+        scheduler.MarkClearInRenderPass();
+        pending_color_clear.reset();
+    };
+    SCOPE_EXIT {
+        record_pending_color_clear();
+    };
 
     query_cache.NotifySegment(true);
     query_cache.CounterEnable(VideoCommon::QueryType::ZPassPixelCount64, maxwell3d->regs.zpass_pixel_count_enable);
@@ -634,7 +677,15 @@ void RasterizerVulkan::Clear(u32 layer_count) {
         bool is_signed = IsPixelFormatSignedInteger(format);
         size_t int_size = PixelComponentSizeBitsInteger(format);
         VkClearValue clear_value{};
-        if (!is_integer) {
+        if (MaxwellToVK::EmulatedSnormTargetFormat(device, format) != VK_FORMAT_UNDEFINED) {
+            // SINT image holding 8-bit SNORM values
+            for (size_t i = 0; i < 4; i++) {
+                const f32 value = std::isnan(regs.clear_color[i])
+                                      ? 0.0f
+                                      : std::clamp(regs.clear_color[i], -1.0f, 1.0f);
+                clear_value.color.int32[i] = static_cast<s32>(std::nearbyint(value * 127.0f));
+            }
+        } else if (!is_integer) {
             std::memcpy(clear_value.color.float32, regs.clear_color.data(), regs.clear_color.size() * sizeof(f32));
         } else if (!is_signed) {
             for (size_t i = 0; i < 4; i++)
@@ -647,6 +698,12 @@ void RasterizerVulkan::Clear(u32 layer_count) {
         if (color_full_channels) {
             if (can_defer_clear) {
                 scheduler.DeferColorClear(framebuffer, color_attachment, clear_value);
+            } else if (huawei_clear) {
+                pending_color_clear = VkClearAttachment{
+                    .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                    .colorAttachment = color_attachment,
+                    .clearValue = clear_value,
+                };
             } else {
                 scheduler.Record([color_attachment, clear_value, clear_rect](vk::CommandBuffer cmdbuf) {
                     const VkClearAttachment attachment{
@@ -656,6 +713,11 @@ void RasterizerVulkan::Clear(u32 layer_count) {
                     };
                     cmdbuf.ClearAttachments(attachment, clear_rect);
                 });
+            }
+        } else if (emulated_snorm_target) {
+            static std::atomic<bool> logged{};
+            if (!logged.exchange(true)) {
+                LOG_WARNING(Render_Vulkan, "Huawei: skipping masked clear of an SNORM8 target");
             }
         } else {
             u8 color_mask = u8(regs.clear_surface.R | regs.clear_surface.G << 1 | regs.clear_surface.B << 2 | regs.clear_surface.A << 3);
@@ -683,6 +745,7 @@ void RasterizerVulkan::Clear(u32 layer_count) {
 
     if (use_stencil && framebuffer->HasAspectStencilBit() && regs.stencil_front_mask != 0xFF &&
         regs.stencil_front_mask != 0) {
+        record_pending_color_clear();
         Region2D dst_region = {
             Offset2D{.x = clear_rect.rect.offset.x, .y = clear_rect.rect.offset.y},
             Offset2D{.x = clear_rect.rect.offset.x + s32(clear_rect.rect.extent.width),
@@ -695,6 +758,23 @@ void RasterizerVulkan::Clear(u32 layer_count) {
         ds_value.depthStencil.depth = regs.clear_depth;
         ds_value.depthStencil.stencil = regs.clear_stencil;
         scheduler.DeferDepthStencilClear(framebuffer, ds_value);
+    } else if (huawei_clear) {
+        VkClearAttachment ds_attachment{};
+        ds_attachment.aspectMask = aspect_flags;
+        ds_attachment.clearValue.depthStencil.depth = regs.clear_depth;
+        ds_attachment.clearValue.depthStencil.stencil = regs.clear_stencil;
+        std::array<VkClearAttachment, 2> attachments{ds_attachment};
+        size_t num_attachments = 1;
+        if (pending_color_clear) {
+            attachments[num_attachments++] = *pending_color_clear;
+            pending_color_clear.reset();
+        }
+        scheduler.Record([attachments, num_attachments, clear_rect](vk::CommandBuffer cmdbuf) {
+            cmdbuf.ClearAttachments(vk::Span<VkClearAttachment>(attachments.data(),
+                                                                num_attachments),
+                                    clear_rect);
+        });
+        scheduler.MarkClearInRenderPass();
     } else {
         scheduler.Record([clear_depth = regs.clear_depth, clear_stencil = regs.clear_stencil,
                           clear_rect, aspect_flags](vk::CommandBuffer cmdbuf) {
@@ -709,6 +789,7 @@ void RasterizerVulkan::Clear(u32 layer_count) {
 }
 
 void RasterizerVulkan::DispatchCompute() {
+    FrameStats::Add(FrameStats::Dispatches);
     FlushWork();
     gpu_memory->FlushCaching();
 

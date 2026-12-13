@@ -525,6 +525,8 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
         // Plain std140 vec4 arrays for constant buffers: Huawei's compiler is very slow on several
         // scalar-strided views aliased on one binding.
         has_broken_descriptor_aliasing = true;
+        // The Bisheng compiler recurses deeply enough to overflow small thread stacks.
+        vk::SetLargeCompileStack(true);
     }
     if (is_qualcomm) {
         must_emulate_scaled_formats = true;
@@ -968,6 +970,10 @@ bool Device::IsFormatSupported(VkFormat wanted_format, VkFormatFeatureFlags want
 }
 
 std::string Device::GetDriverName() const {
+    // Maleoon drivers report ARM's driver ID
+    if (IsHuawei()) {
+        return "Maleoon";
+    }
     return vk::GetDriverName(properties.driver);
 }
 

@@ -367,6 +367,11 @@ FormatInfo SurfaceFormat(const Device& device, FormatType format_type, bool with
                 }
             }
         }
+        if (attachable && format_type == FormatType::Optimal &&
+            EmulatedSnormTargetFormat(device, pixel_format) != VK_FORMAT_UNDEFINED) {
+            log_once("SINT render target", tuple.format);
+            return {tuple.format, true, false};
+        }
         if (device.IsFormatSupported(tuple.format, sample_only, format_type)) {
             log_once("sample only", tuple.format);
             return {tuple.format, false, false};
@@ -374,6 +379,38 @@ FormatInfo SurfaceFormat(const Device& device, FormatType format_type, bool with
         log_once("unsupported, used as is", supported);
     }
     return {supported, attachable, storage};
+}
+
+VkFormat EmulatedSnormTargetFormat(const Device& device, PixelFormat pixel_format) {
+    if (!device.IsHuawei()) {
+        return VK_FORMAT_UNDEFINED;
+    }
+    VkFormat snorm_format;
+    VkFormat sint_format;
+    switch (pixel_format) {
+    case PixelFormat::A8B8G8R8_SNORM:
+        snorm_format = VK_FORMAT_A8B8G8R8_SNORM_PACK32;
+        sint_format = VK_FORMAT_A8B8G8R8_SINT_PACK32;
+        break;
+    case PixelFormat::R8G8_SNORM:
+        snorm_format = VK_FORMAT_R8G8_SNORM;
+        sint_format = VK_FORMAT_R8G8_SINT;
+        break;
+    case PixelFormat::R8_SNORM:
+        snorm_format = VK_FORMAT_R8_SNORM;
+        sint_format = VK_FORMAT_R8_SINT;
+        break;
+    default:
+        return VK_FORMAT_UNDEFINED;
+    }
+    constexpr VkFormatFeatureFlags attachment = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT;
+    constexpr VkFormatFeatureFlags sampled = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+    if (device.IsFormatSupported(snorm_format, attachment, FormatType::Optimal) ||
+        !device.IsFormatSupported(snorm_format, sampled, FormatType::Optimal) ||
+        !device.IsFormatSupported(sint_format, attachment, FormatType::Optimal)) {
+        return VK_FORMAT_UNDEFINED;
+    }
+    return sint_format;
 }
 
 VkShaderStageFlagBits ShaderStage(Shader::Stage stage) {

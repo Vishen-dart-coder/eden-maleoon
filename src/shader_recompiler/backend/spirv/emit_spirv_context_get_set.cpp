@@ -498,6 +498,18 @@ void EmitSetFragColor(EmitContext& ctx, u32 index, u32 component, Id value) {
     } else if (type == AttributeType::SignedInt) {
         const Id output_s32{ctx.TypePointer(spv::StorageClass::Output, ctx.S32[1])};
         const Id pointer{ctx.OpAccessChain(output_s32, ctx.frag_color.at(index), component_id)};
+        if ((ctx.runtime_info.snorm8_color_outputs >> index) & 1) {
+            // Float to 8-bit SNORM: round(clamp(v, -1, 1) * 127), NaN to 0
+            const Id one{ctx.Const(1.0f)};
+            const Id clamped{
+                ctx.OpNMin(ctx.F32[1], ctx.OpNMax(ctx.F32[1], value, ctx.Const(-1.0f)), one)};
+            const Id scaled{ctx.OpRoundEven(ctx.F32[1],
+                                            ctx.OpFMul(ctx.F32[1], clamped, ctx.Const(127.0f)))};
+            const Id integer{ctx.OpConvertFToS(ctx.S32[1], scaled)};
+            const Id is_nan{ctx.OpIsNan(ctx.U1, value)};
+            ctx.OpStore(pointer, ctx.OpSelect(ctx.S32[1], is_nan, ctx.SConst(0), integer));
+            return;
+        }
         ctx.OpStore(pointer, ctx.OpBitcast(ctx.S32[1], value));
     } else {
         // Disabled or unknown, treat as float
