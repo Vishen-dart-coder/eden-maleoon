@@ -315,6 +315,9 @@ Shader::RuntimeInfo MakeRuntimeInfo(std::span<const Shader::IR::Program> program
                            pixel_format == VideoCore::Surface::PixelFormat::R16_FLOAT ||
                            pixel_format == VideoCore::Surface::PixelFormat::B10G11R11_FLOAT) {
                     info.half_float_color_outputs |= static_cast<u8>(1U << i);
+                    if (pixel_format == VideoCore::Surface::PixelFormat::B10G11R11_FLOAT) {
+                        info.unsigned_float_color_outputs |= static_cast<u8>(1U << i);
+                    }
                 }
             }
         }
