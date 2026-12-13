@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -451,7 +452,92 @@ ConfigureFuncPtr ConfigureFunc(const std::array<vk::ShaderModule, NUM_STAGES>& m
     return FindSpec<SimpleVertexSpec, SimpleVertexFragmentSpec, SimpleStorageSpec, SimpleImageSpec,
                     DefaultSpec>(modules, infos);
 }
+
+bool IsSecondColorFactor(VkBlendFactor factor) {
+    switch (factor) {
+    case VK_BLEND_FACTOR_SRC1_COLOR:
+    case VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR:
+    case VK_BLEND_FACTOR_SRC1_ALPHA:
+    case VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool IsDestinationFactor(VkBlendFactor factor) {
+    switch (factor) {
+    case VK_BLEND_FACTOR_DST_COLOR:
+    case VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR:
+    case VK_BLEND_FACTOR_DST_ALPHA:
+    case VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA:
+    case VK_BLEND_FACTOR_SRC_ALPHA_SATURATE:
+        return true;
+    default:
+        return false;
+    }
+}
+
+VkBlendFactor SecondColorToFirst(VkBlendFactor factor) {
+    switch (factor) {
+    case VK_BLEND_FACTOR_SRC1_COLOR:
+        return VK_BLEND_FACTOR_SRC_COLOR;
+    case VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR:
+        return VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR;
+    case VK_BLEND_FACTOR_SRC1_ALPHA:
+        return VK_BLEND_FACTOR_SRC_ALPHA;
+    case VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA:
+        return VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    default:
+        return factor;
+    }
+}
+
+bool IsMinMax(VkBlendOp op) {
+    return op == VK_BLEND_OP_MIN || op == VK_BLEND_OP_MAX;
+}
 } // Anonymous namespace
+
+bool UsesDualSourceEmulation(const Device& device, const FixedPipelineState& state) {
+    // Depth writes and blending must be pipeline state so the first pass can change them
+    if (state.attachment0_dual_source_blend == 0 || device.SupportsDualSrcBlend() ||
+        state.extended_dynamic_state != 0 || state.extended_dynamic_state_3_blend != 0 ||
+        state.xfb_enabled != 0) {
+        return false;
+    }
+    const auto& blend{state.attachments[0]};
+    const auto guest_format{static_cast<Tegra::RenderTargetFormat>(state.color_formats[0])};
+    if (blend.enable == 0 || guest_format == Tegra::RenderTargetFormat::NONE ||
+        MaxwellToVK::EmulatedSnormTargetFormat(
+            device, VideoCore::Surface::PixelFormatFromRenderTargetFormat(guest_format)) !=
+            VK_FORMAT_UNDEFINED) {
+        return false;
+    }
+    // result = src0 * src_factor (op) dst * dst_factor. Only a dst_factor from the second colour
+    // can be split off: the first pass scales dst, the second blends src0 against it with ONE.
+    bool splits{};
+    const auto check = [&](Maxwell::Blend::Factor source, Maxwell::Blend::Factor dest,
+                           Maxwell::Blend::Equation equation) {
+        if (IsMinMax(MaxwellToVK::BlendEquation(equation))) {
+            return true;
+        }
+        const VkBlendFactor src{MaxwellToVK::BlendFactor(source, true)};
+        const VkBlendFactor dst{MaxwellToVK::BlendFactor(dest, true)};
+        if (IsSecondColorFactor(src)) {
+            return false;
+        }
+        if (IsSecondColorFactor(dst)) {
+            if (IsDestinationFactor(src)) {
+                return false;
+            }
+            splits = true;
+        }
+        return true;
+    };
+    return check(blend.SourceRGBFactor(), blend.DestRGBFactor(), blend.EquationRGB()) &&
+           check(blend.SourceAlphaFactor(), blend.DestAlphaFactor(), blend.EquationAlpha()) &&
+           splits;
+}
 
 // TODO(crueter): This is the worst-formatted code I have EVER seen
 GraphicsPipeline::GraphicsPipeline(
@@ -462,11 +548,13 @@ GraphicsPipeline::GraphicsPipeline(
     Common::ThreadWorker* worker_thread,
     PipelineStatistics* pipeline_statistics, RenderPassCache& render_pass_cache,
     const GraphicsPipelineCacheKey& key_, std::array<vk::ShaderModule, NUM_STAGES> stages,
-    const std::array<const Shader::Info*, NUM_STAGES>& infos)
+    const std::array<const Shader::Info*, NUM_STAGES>& infos,
+    vk::ShaderModule dual_source_fragment)
     : key{key_}, device{device_}, texture_cache{texture_cache_}, buffer_cache{buffer_cache_},
       pipeline_cache(pipeline_cache_), scheduler{scheduler_},
       guest_descriptor_queue{guest_descriptor_queue_},
-      descriptor_buffer_ring{descriptor_buffer_ring_}, spv_modules{std::move(stages)} {
+      descriptor_buffer_ring{descriptor_buffer_ring_}, spv_modules{std::move(stages)},
+      dual_source_module{std::move(dual_source_fragment)} {
     if (shader_notify) {
         shader_notify->MarkShaderBuilding();
     }
@@ -496,6 +584,11 @@ GraphicsPipeline::GraphicsPipeline(
         num_descriptor_entries += NumDescriptorEntries(*info);
     }
     fragment_has_color0_output = stage_infos[NUM_STAGES - 1].stores_frag_color[0];
+    if (has_side_effects) {
+        // Drawing twice would repeat the memory writes
+        dual_source_module = {};
+    }
+    may_draw_dual_source_pass = static_cast<bool>(dual_source_module);
 
     DescriptorLayoutBuilder builder{MakeBuilder(device, stage_infos)};
     uses_push_descriptor = builder.CanUsePushDescriptor();
@@ -1179,11 +1272,13 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass) {
             write_mask |= mask[i] ? mask_table[i] : 0;
         }
         // Emulated SNORM8 targets are SINT images, which can't blend
+        const auto guest_format =
+            static_cast<Tegra::RenderTargetFormat>(key.state.color_formats[index]);
         const bool integer_target =
+            guest_format != Tegra::RenderTargetFormat::NONE &&
             MaxwellToVK::EmulatedSnormTargetFormat(
-                device, VideoCore::Surface::PixelFormatFromRenderTargetFormat(
-                            static_cast<Tegra::RenderTargetFormat>(
-                                key.state.color_formats[index]))) != VK_FORMAT_UNDEFINED;
+                device, VideoCore::Surface::PixelFormatFromRenderTargetFormat(guest_format)) !=
+                VK_FORMAT_UNDEFINED;
         cb_attachments.push_back({
             .blendEnable = blend.enable != 0 && !integer_target,
             .srcColorBlendFactor = MaxwellToVK::BlendFactor(blend.SourceRGBFactor(), device.SupportsDualSrcBlend()),
@@ -1194,6 +1289,48 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass) {
             .alphaBlendOp = MaxwellToVK::BlendEquation(blend.EquationAlpha()),
             .colorWriteMask = write_mask,
         });
+    }
+    // Dual-source blending without device support is drawn twice. The first pass outputs the
+    // second colour and scales the target by it; the second adds the first colour with ONE.
+    static_vector<VkPipelineColorBlendAttachmentState, Maxwell::NumRenderTargets> dual_attachments;
+    VkPipelineDepthStencilStateCreateInfo dual_depth_stencil_ci{depth_stencil_ci};
+    std::optional<VkPipelineColorBlendAttachmentState> single_pass_attachment;
+    if (dual_source_module && !cb_attachments.empty()) {
+        const auto& blend{key.state.attachments[0]};
+        single_pass_attachment = cb_attachments[0];
+        dual_attachments = cb_attachments;
+        for (size_t index = 1; index < dual_attachments.size(); ++index) {
+            dual_attachments[index].blendEnable = VK_FALSE;
+            dual_attachments[index].colorWriteMask = 0;
+        }
+        VkPipelineColorBlendAttachmentState& first{dual_attachments[0]};
+        VkPipelineColorBlendAttachmentState& second{cb_attachments[0]};
+        first.blendEnable = VK_TRUE;
+        first.srcColorBlendFactor = VK_BLEND_FACTOR_ZERO;
+        first.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+        first.colorBlendOp = VK_BLEND_OP_ADD;
+        first.alphaBlendOp = VK_BLEND_OP_ADD;
+        const auto split = [](Maxwell::Blend::Factor dest, Maxwell::Blend::Equation equation,
+                              VkBlendFactor& first_dst, VkBlendFactor& second_dst) {
+            const VkBlendFactor factor{MaxwellToVK::BlendFactor(dest, true)};
+            if (!IsMinMax(MaxwellToVK::BlendEquation(equation)) && IsSecondColorFactor(factor)) {
+                first_dst = SecondColorToFirst(factor);
+                second_dst = VK_BLEND_FACTOR_ONE;
+            } else {
+                first_dst = VK_BLEND_FACTOR_ONE;
+            }
+        };
+        split(blend.DestRGBFactor(), blend.EquationRGB(), first.dstColorBlendFactor,
+              second.dstColorBlendFactor);
+        split(blend.DestAlphaFactor(), blend.EquationAlpha(), first.dstAlphaBlendFactor,
+              second.dstAlphaBlendFactor);
+        // Depth and stencil are left for the second pass
+        dual_depth_stencil_ci.depthWriteEnable = VK_FALSE;
+        for (VkStencilOpState* face : {&dual_depth_stencil_ci.front, &dual_depth_stencil_ci.back}) {
+            face->failOp = VK_STENCIL_OP_KEEP;
+            face->passOp = VK_STENCIL_OP_KEEP;
+            face->depthFailOp = VK_STENCIL_OP_KEEP;
+        }
     }
     const VkPipelineColorBlendStateCreateInfo color_blend_ci{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
@@ -1370,6 +1507,38 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass) {
         .basePipelineHandle = nullptr,
         .basePipelineIndex = 0,
     };
+    if (single_pass_attachment && !huawei_geometry_trial) {
+        static_vector<VkPipelineShaderStageCreateInfo, 5> dual_stages{shader_stages};
+        for (auto& stage_ci : dual_stages) {
+            if (stage_ci.stage == VK_SHADER_STAGE_FRAGMENT_BIT) {
+                stage_ci.module = *dual_source_module;
+            }
+        }
+        VkPipelineColorBlendStateCreateInfo dual_blend_ci{color_blend_ci};
+        dual_blend_ci.attachmentCount = static_cast<u32>(dual_attachments.size());
+        dual_blend_ci.pAttachments = dual_attachments.data();
+        VkGraphicsPipelineCreateInfo dual_ci{pipeline_ci};
+        dual_ci.stageCount = static_cast<u32>(dual_stages.size());
+        dual_ci.pStages = dual_stages.data();
+        dual_ci.pDepthStencilState = &dual_depth_stencil_ci;
+        dual_ci.pColorBlendState = &dual_blend_ci;
+        try {
+            dual_source_pass = device.GetLogical().CreateGraphicsPipeline(dual_ci, *pipeline_cache);
+        } catch (const vk::Exception& exception) {
+            LOG_WARNING(Render_Vulkan, "Dual-source blend pass for {:016x} failed: {}",
+                        key.Hash(), exception.what());
+            dual_source_pass = {};
+        }
+    }
+    if (single_pass_attachment && !dual_source_pass) {
+        // Blend in one pass as before
+        cb_attachments[0] = *single_pass_attachment;
+    } else if (dual_source_pass) {
+        static std::once_flag logged;
+        std::call_once(logged, [] {
+            LOG_INFO(Render_Vulkan, "Drawing dual-source blending in two passes");
+        });
+    }
     if (huawei_geometry_trial) {
         HuaweiGeometry::BeginCompile();
         try {
@@ -1409,6 +1578,7 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass) {
     if (device.IsHuawei()) {
         // The pipeline owns its compiled code now; thousands of retained modules cost memory.
         spv_modules = {};
+        dual_source_module = {};
     }
 }
 

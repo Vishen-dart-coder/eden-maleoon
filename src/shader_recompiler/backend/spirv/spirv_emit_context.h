@@ -357,6 +357,8 @@ public:
     std::array<Id, 30> patches{};
 
     std::array<Id, 8> frag_color{};
+    /// Colour outputs kept in private variables (one bit per output)
+    u32 private_frag_colors{};
     Id sample_mask{};
     Id frag_depth{};
 

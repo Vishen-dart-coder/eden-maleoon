@@ -266,6 +266,7 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, Func&& draw_func) {
     }
     if (!pipeline->Configure(is_indexed))
         return;
+    dual_source_pipeline = pipeline->MayDrawDualSourcePass() ? pipeline : nullptr;
 
     UpdateDynamicStates();
 
@@ -273,6 +274,27 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, Func&& draw_func) {
     HandleTransformFeedback();
     query_cache.CounterEnable(VideoCommon::QueryType::ZPassPixelCount64, maxwell3d->regs.zpass_pixel_count_enable);
     draw_func();
+}
+
+template <typename Func>
+void RasterizerVulkan::RecordDraw(Func&& func) {
+    if (!dual_source_pipeline) {
+        scheduler.Record(std::forward<Func>(func));
+        return;
+    }
+    // The first pass scales the target by the second colour, the second adds the first colour.
+    // The handles are read when recorded commands run, after the pipeline has been built.
+    scheduler.Record([pipeline = dual_source_pipeline,
+                      func = std::forward<Func>(func)](vk::CommandBuffer cmdbuf) {
+        const VkPipeline first{pipeline->DualSourcePassHandle()};
+        const VkPipeline second{pipeline->Handle()};
+        if (first != VK_NULL_HANDLE && second != VK_NULL_HANDLE) {
+            cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, first);
+            func(cmdbuf);
+            cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, second);
+        }
+        func(cmdbuf);
+    });
 }
 
 void RasterizerVulkan::CollectAttributeHandleRuns(bool is_indexed) {
@@ -346,7 +368,7 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
         const DrawParams draw_params{MakeDrawParams(draw_state, num_instances, is_indexed)};
 
         const auto record_draw = [this](const DrawParams& params) {
-            scheduler.Record([params](vk::CommandBuffer cmdbuf) {
+            RecordDraw([params](vk::CommandBuffer cmdbuf) {
                 if (params.is_indexed) {
                     cmdbuf.DrawIndexed(params.num_vertices, params.num_instances,
                                        params.first_index, params.base_vertex,
@@ -404,7 +426,7 @@ void RasterizerVulkan::DrawIndirect() {
         const auto& buffer = indirect_buffer.first;
         const auto& offset = indirect_buffer.second;
         if (params.is_byte_count) {
-            scheduler.Record([buffer_obj = buffer->Handle(), offset,
+            RecordDraw([buffer_obj = buffer->Handle(), offset,
                               stride = params.stride](vk::CommandBuffer cmdbuf) {
                 cmdbuf.DrawIndirectByteCountEXT(1, 0, buffer_obj, offset, 0,
                                                 static_cast<u32>(stride));
@@ -415,7 +437,7 @@ void RasterizerVulkan::DrawIndirect() {
             const auto count = buffer_cache.GetDrawIndirectCount();
             const auto& draw_buffer = count.first;
             const auto& offset_base = count.second;
-            scheduler.Record([draw_buffer_obj = draw_buffer->Handle(),
+            RecordDraw([draw_buffer_obj = draw_buffer->Handle(),
                               buffer_obj = buffer->Handle(), offset_base, offset,
                               params](vk::CommandBuffer cmdbuf) {
                 if (params.is_indexed) {
@@ -430,7 +452,7 @@ void RasterizerVulkan::DrawIndirect() {
             });
             return;
         }
-        scheduler.Record([buffer_obj = buffer->Handle(), offset, params](vk::CommandBuffer cmdbuf) {
+        RecordDraw([buffer_obj = buffer->Handle(), offset, params](vk::CommandBuffer cmdbuf) {
             if (params.is_indexed) {
                 cmdbuf.DrawIndexedIndirect(buffer_obj, offset,
                                            static_cast<u32>(params.max_draw_counts),
@@ -551,8 +573,11 @@ void RasterizerVulkan::Clear(u32 layer_count) {
     constexpr bool ENABLE_DEFERRED_CLEAR = true;
     bool color_full_channels = regs.clear_surface.R && regs.clear_surface.G &&
                                regs.clear_surface.B && regs.clear_surface.A;
+    const auto clear_rt_guest_format = regs.rt[regs.clear_surface.RT].format;
     const auto clear_rt_format =
-        VideoCore::Surface::PixelFormatFromRenderTargetFormat(regs.rt[regs.clear_surface.RT].format);
+        clear_rt_guest_format != Tegra::RenderTargetFormat::NONE
+            ? VideoCore::Surface::PixelFormatFromRenderTargetFormat(clear_rt_guest_format)
+            : VideoCore::Surface::PixelFormat::Invalid;
     const bool emulated_snorm_target =
         use_color &&
         MaxwellToVK::EmulatedSnormTargetFormat(device, clear_rt_format) != VK_FORMAT_UNDEFINED;

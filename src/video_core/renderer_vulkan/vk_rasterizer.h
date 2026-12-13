@@ -157,6 +157,12 @@ private:
     template <typename Func>
     void PrepareDraw(bool is_indexed, Func&&);
 
+    /// Records a draw, twice when the pipeline emulates dual-source blending in two passes
+    template <typename Func>
+    void RecordDraw(Func&& func);
+
+    GraphicsPipeline* dual_source_pipeline{};
+
     /// A stretch of a draw whose vertices all carry the same texture handle.
     struct AttributeHandleRun {
         u32 first;

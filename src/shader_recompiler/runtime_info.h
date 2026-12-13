@@ -122,6 +122,9 @@ struct RuntimeInfo {
 
     /// Dual source blending
     bool dual_source_blend{};
+    /// Two-pass emulation when the device lacks dual source blending:
+    /// 0 = off, 1 = colour 0 goes to location 0, 2 = colour 1 goes to location 0
+    u8 dual_source_emulation{};
 };
 
 } // namespace Shader
