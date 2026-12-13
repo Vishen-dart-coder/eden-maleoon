@@ -15,6 +15,7 @@ enum class IntSetting(override val key: String) : AbstractIntSetting {
     LANGUAGE_INDEX("language_index"),
     RENDERER_BACKEND("backend"),
     RENDERER_VRAM_USAGE_MODE("vram_usage_mode"),
+    MALEOON_TEST_MODE("maleoon_test_mode"),
     RENDERER_NVDEC_EMULATION("nvdec_emulation"),
     RENDERER_ASTC_DECODE_METHOD("accelerate_astc"),
     RENDERER_ACCURACY("gpu_accuracy"),

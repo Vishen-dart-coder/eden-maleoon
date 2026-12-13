@@ -721,6 +721,10 @@ struct Values {
     SwitchableSetting<bool> fix_bloom_effects{linkage, false, "fix_bloom_effects",
                                                      Category::RendererHacks};
 
+    /// Huawei Maleoon diagnostics: each mode turns off one workaround (0 = off)
+    SwitchableSetting<int> maleoon_test_mode{linkage, 0, "maleoon_test_mode",
+                                             Category::RendererHacks};
+
     SwitchableSetting<bool> emulate_bgr565{linkage, false, "emulate_bgr565",
                                             Category::RendererHacks};
 

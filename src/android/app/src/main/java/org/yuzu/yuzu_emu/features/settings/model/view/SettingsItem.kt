@@ -386,6 +386,15 @@ abstract class SettingsItem(
             )
             put(
                 SingleChoiceSetting(
+                    IntSetting.MALEOON_TEST_MODE,
+                    titleId = R.string.maleoon_test_mode,
+                    descriptionId = R.string.maleoon_test_mode_description,
+                    choicesId = R.array.maleoonTestModeNames,
+                    valuesId = R.array.maleoonTestModeValues
+                )
+            )
+            put(
+                SingleChoiceSetting(
                     IntSetting.RENDERER_VRAM_USAGE_MODE,
                     titleId = R.string.vram_usage_mode,
                     descriptionId = R.string.vram_usage_mode_description,
