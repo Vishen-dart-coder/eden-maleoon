@@ -652,6 +652,8 @@
     <string name="maleoon_test_5">Test 5: no output clamps</string>
     <string name="maleoon_test_6">Test 6: standard clears</string>
     <string name="maleoon_test_7">Test 7: relaxed float math (old)</string>
+    <string name="maleoon_test_8">Test 8: strict math, vertex only</string>
+    <string name="maleoon_test_9">Test 9: strict math, pixel only</string>
     <string name="fix_bloom_effects">Fix Bloom Effects</string>
     <string name="fix_bloom_effects_description">Removes bloom in Burnout.</string>
     <string name="emulate_bgr565">Emulate BGR565</string>

@@ -619,6 +619,14 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
             // Old behaviour, for shaders the compiler can't build with NoContraction
             profile.has_broken_no_contraction = true;
             break;
+        case 8:
+            // Strict float math in vertex stages only
+            profile.skip_no_contraction_stages = 1;
+            break;
+        case 9:
+            // Strict float math in fragment shaders only
+            profile.skip_no_contraction_stages = 2;
+            break;
         case 4:
             profile.has_broken_phi = false;
             break;
