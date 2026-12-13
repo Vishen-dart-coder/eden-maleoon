@@ -647,10 +647,11 @@
     <string name="maleoon_test_off">Off</string>
     <string name="maleoon_test_1">Test 1: clear in render pass</string>
     <string name="maleoon_test_2">Test 2: standard min/max</string>
-    <string name="maleoon_test_3">Test 3: strict float math</string>
+    <string name="maleoon_test_3">Test 3: strict float math (now default)</string>
     <string name="maleoon_test_4">Test 4: keep phi nodes</string>
     <string name="maleoon_test_5">Test 5: no output clamps</string>
     <string name="maleoon_test_6">Test 6: standard clears</string>
+    <string name="maleoon_test_7">Test 7: relaxed float math (old)</string>
     <string name="fix_bloom_effects">Fix Bloom Effects</string>
     <string name="fix_bloom_effects_description">Removes bloom in Burnout.</string>
     <string name="emulate_bgr565">Emulate BGR565</string>
