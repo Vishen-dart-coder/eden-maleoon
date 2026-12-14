@@ -302,6 +302,11 @@ void IReadOnlyApplicationControlDataInterface::ListApplicationIcon(HLERequestCon
     LOG_WARNING(Service_NS, "(stubbed)");
     const auto app_ids_buffer = ctx.ReadBuffer();
     const u64 app_count = app_ids_buffer.size() / sizeof(u64);
+    // The buffer holds u64 application IDs, not bytes
+    std::vector<u64> application_ids(app_count);
+    if (app_count > 0) {
+        std::memcpy(application_ids.data(), app_ids_buffer.data(), app_count * sizeof(u64));
+    }
     auto t_mem_obj = ctx.GetObjectFromHandle<Kernel::KTransferMemory>(ctx.GetCopyHandle(0));
     auto* t_mem = t_mem_obj.GetPointerUnsafe();
     size_t out_length = 0;
@@ -314,18 +319,19 @@ void IReadOnlyApplicationControlDataInterface::ListApplicationIcon(HLERequestCon
         ASSERT(out_length <= t_mem->GetSize());
         // [list of u64] - size of icons
         for (size_t i = 0; i < app_count; ++i) {
-            const u64 app_id = app_ids_buffer[i];
+            const u64 app_id = application_ids[i];
             const FileSys::PatchManager pm{app_id, system.GetFileSystemController(), system.GetContentProvider()};
+            u64 full_size = 0;
             if (const auto control = pm.GetControlMetadata(); control.second) {
-                u64 full_size = control.second->GetSize();
-                memory.WriteBlock(t_mem_address + out_length, &full_size, sizeof(u64));
+                full_size = control.second->GetSize();
             }
+            memory.WriteBlock(t_mem_address + out_length, &full_size, sizeof(u64));
             out_length += sizeof(u64);
             ASSERT(out_length <= t_mem->GetSize());
         }
         // [list of raw icon data]
         for (size_t i = 0; i < app_count; ++i) {
-            const u64 app_id = app_ids_buffer[i];
+            const u64 app_id = application_ids[i];
             const FileSys::PatchManager pm{app_id, system.GetFileSystemController(), system.GetContentProvider()};
             if (const auto control = pm.GetControlMetadata(); control.second) {
                 if (auto const full_size = control.second->GetSize(); full_size > 0) {
