@@ -152,9 +152,20 @@ object InstallableActions {
                     cacheFirmwareDir,
                     progressCallback
                 )
-                val unfilteredNumOfFiles = cacheFirmwareDir.list()?.size ?: -1
-                val filteredNumOfFiles = cacheFirmwareDir.list(filterNCA)?.size ?: -2
-                messageToShow = if (unfilteredNumOfFiles != filteredNumOfFiles) {
+                // Accept archives that wrap the NCAs in a single folder
+                val topLevel = cacheFirmwareDir.listFiles() ?: emptyArray()
+                val ncaDir = if (topLevel.size == 1 && topLevel[0].isDirectory &&
+                    !topLevel[0].name.endsWith(".nca")
+                ) {
+                    topLevel[0]
+                } else {
+                    cacheFirmwareDir
+                }
+                val unfilteredNumOfFiles = ncaDir.list()?.size ?: -1
+                val filteredNumOfFiles = ncaDir.list(filterNCA)?.size ?: -2
+                messageToShow = if (unfilteredNumOfFiles != filteredNumOfFiles ||
+                    filteredNumOfFiles == 0
+                ) {
                     MessageDialogFragment.newInstance(
                         activity,
                         titleId = R.string.firmware_installed_failure,
@@ -162,13 +173,15 @@ object InstallableActions {
                     )
                 } else {
                     firmwarePath.deleteRecursively()
-                    cacheFirmwareDir.copyRecursively(firmwarePath, overwrite = true)
+                    ncaDir.copyRecursively(firmwarePath, overwrite = true)
                     NativeLibrary.initializeSystem(true)
                     homeViewModel.setCheckKeys(true)
                     activity.getString(R.string.save_file_imported_success)
                 }
-            } catch (_: Exception) {
-                messageToShow = activity.getString(R.string.fatal_error)
+            } catch (e: Exception) {
+                Log.error("[InstallableActions] Firmware install failed: $e")
+                messageToShow = activity.getString(R.string.fatal_error) +
+                    (e.message?.let { ": $it" } ?: ": ${e.javaClass.simpleName}")
             } finally {
                 cacheFirmwareDir.deleteRecursively()
             }

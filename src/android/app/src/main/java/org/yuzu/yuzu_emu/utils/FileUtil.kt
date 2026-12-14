@@ -16,6 +16,8 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.URLDecoder
 import java.util.zip.ZipEntry
+import java.util.zip.ZipException
+import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 import org.yuzu.yuzu_emu.YuzuApplication
 import org.yuzu.yuzu_emu.features.DocumentProvider
@@ -337,6 +339,60 @@ object FileUtil {
         path: String,
         destDir: File,
         progressCallback: (max: Long, progress: Long) -> Boolean = { _, _ -> false }
+    ) {
+        try {
+            unzipStreaming(path, destDir, progressCallback)
+        } catch (e: ZipException) {
+            // The streaming reader rejects some archives (stored entries with data descriptors,
+            // Zip64); read them through the central directory from a local copy instead
+            destDir.deleteRecursively()
+            unzipFromLocalCopy(path, destDir, progressCallback)
+        }
+    }
+
+    private fun unzipFromLocalCopy(
+        path: String,
+        destDir: File,
+        progressCallback: (max: Long, progress: Long) -> Boolean
+    ) {
+        val localCopy = File(YuzuApplication.appContext.cacheDir, "unzip_source.zip")
+        try {
+            getInputStream(path).use { input ->
+                localCopy.outputStream().use { output -> input.copyTo(output) }
+            }
+            ZipFile(localCopy).use { zip ->
+                val entries = zip.entries().toList()
+                var progress = 0L
+                for (entry in entries) {
+                    if (progressCallback.invoke(entries.size.toLong(), progress)) {
+                        return
+                    }
+                    val newFile = File(destDir, entry.name)
+                    val destinationDirectory =
+                        if (entry.isDirectory) newFile else newFile.parentFile
+                    if (!newFile.canonicalPath.startsWith(destDir.canonicalPath + File.separator)) {
+                        throw SecurityException("Zip file attempted path traversal! ${entry.name}")
+                    }
+                    if (!destinationDirectory.isDirectory && !destinationDirectory.mkdirs()) {
+                        throw IOException("Failed to create directory $destinationDirectory")
+                    }
+                    if (!entry.isDirectory) {
+                        zip.getInputStream(entry).use { input ->
+                            newFile.outputStream().use { output -> input.copyTo(output) }
+                        }
+                    }
+                    progress++
+                }
+            }
+        } finally {
+            localCopy.delete()
+        }
+    }
+
+    private fun unzipStreaming(
+        path: String,
+        destDir: File,
+        progressCallback: (max: Long, progress: Long) -> Boolean
     ) {
         var totalEntries = 0L
         ZipInputStream(getInputStream(path)).use { zis ->
