@@ -72,7 +72,14 @@ public:
     }
 
     void SignalFence(std::function<void()>&& func) {
-        const bool delay_fence = Settings::IsGPUFenceBehaviorDefault() ? Settings::IsGPULevelHigh() : Settings::IsGPUFenceBehaviorBalanced() || Settings::IsGPUFenceBehaviorAccurate();
+        // The Home Menu reuses one staging buffer for every icon and waits on each upload's
+        // fence before the next. Signalling early made every tile show the same icon
+        constexpr u64 qlaunch_program_id = 0x0100000000001000ULL;
+        const bool delay_fence =
+            (Settings::IsGPUFenceBehaviorDefault()
+                 ? Settings::IsGPULevelHigh()
+                 : Settings::IsGPUFenceBehaviorBalanced() || Settings::IsGPUFenceBehaviorAccurate()) ||
+            Settings::GetCurrentProgramID() == qlaunch_program_id;
         const bool should_flush = ShouldFlush();
         if constexpr (!can_async_check) {
             TryReleasePendingFences<false>();
