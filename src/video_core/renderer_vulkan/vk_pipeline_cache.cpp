@@ -639,10 +639,12 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
         default:
             break;
         }
-        // Mode 10: wait up to 600 ms per new pipeline again (fewer skipped draws, more stutter)
+        // Mode 10: share a 4 ms wait per frame across new pipelines and skip draws still
+        // compiling after that. Less stutter, but games that draw something once and reuse it
+        // (Mario Kart 8's character select) keep the skipped result
         GraphicsPipeline::SetFrameWaitCap(
-            std::chrono::milliseconds{Settings::values.maleoon_test_mode.GetValue() == 10 ? 600
-                                                                                          : 4});
+            std::chrono::milliseconds{Settings::values.maleoon_test_mode.GetValue() == 10 ? 4
+                                                                                          : 600});
         if (const int mode = Settings::values.maleoon_test_mode.GetValue(); mode != 0) {
             LOG_WARNING(Render_Vulkan, "Huawei Maleoon: test mode {}", mode);
         }

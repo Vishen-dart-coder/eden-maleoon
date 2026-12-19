@@ -44,7 +44,8 @@ bool Contains(u64 hash);
 
 /// Pipelines the game actually drew in recent sessions; these are the ones worth preloading.
 namespace HuaweiUsedPipelines {
-inline constexpr size_t MAX_PRELOADS = 1100;
+// Preloading stops earlier if memory runs low (PreloadMemoryIsLow)
+inline constexpr size_t MAX_PRELOADS = 2000;
 void SetPath(const std::filesystem::path& path);
 /// Number of pipelines remembered from earlier sessions (at most MAX_PRELOADS)
 size_t HistorySize();
@@ -293,7 +294,7 @@ private:
     std::mutex build_mutex;
     std::chrono::milliseconds wait_budget{600};
     // GPU thread only
-    static inline std::chrono::milliseconds frame_wait_cap{4};
+    static inline std::chrono::milliseconds frame_wait_cap{600};
     static inline std::chrono::steady_clock::time_point wait_window_start{};
     static inline std::chrono::nanoseconds wait_window_used{};
     bool marked_used{};
