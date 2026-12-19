@@ -182,19 +182,37 @@ public:
     }
 
     [[nodiscard]] bool WaitBuiltWithinBudget() {
+        using namespace std::chrono;
         if (IsBuilt()) {
             return true;
         }
         if (wait_budget.count() <= 0) {
             return false;
         }
-        const auto start = std::chrono::steady_clock::now();
+        // All waits share a per-frame allowance, so a burst of new pipelines shows up as a few
+        // skipped draws instead of frames held for hundreds of milliseconds
+        const auto start = steady_clock::now();
+        if (start - wait_window_start >= microseconds{16667}) {
+            wait_window_start = start;
+            wait_window_used = nanoseconds{0};
+        }
+        const nanoseconds window_left = frame_wait_cap - wait_window_used;
+        if (window_left.count() <= 0) {
+            return false;
+        }
+        const nanoseconds timeout = std::min<nanoseconds>(wait_budget, window_left);
         std::unique_lock lock{build_mutex};
         const bool built = build_condvar.wait_for(
-            lock, wait_budget, [this] { return is_built.load(std::memory_order::relaxed); });
-        wait_budget -= std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - start);
+            lock, timeout, [this] { return is_built.load(std::memory_order::relaxed); });
+        const auto waited = steady_clock::now() - start;
+        wait_budget -= duration_cast<milliseconds>(waited);
+        wait_window_used += duration_cast<nanoseconds>(waited);
         return built;
+    }
+
+    /// Longest the GPU thread waits for in-flight builds per 1/60 s, summed over all pipelines
+    static void SetFrameWaitCap(std::chrono::milliseconds cap) noexcept {
+        frame_wait_cap = cap;
     }
 
     [[nodiscard]] bool IsBuilt() const noexcept {
@@ -274,6 +292,10 @@ private:
     std::condition_variable build_condvar;
     std::mutex build_mutex;
     std::chrono::milliseconds wait_budget{600};
+    // GPU thread only
+    static inline std::chrono::milliseconds frame_wait_cap{4};
+    static inline std::chrono::steady_clock::time_point wait_window_start{};
+    static inline std::chrono::nanoseconds wait_window_used{};
     bool marked_used{};
     std::atomic_bool is_built{false};
     bool uses_push_descriptor{false};

@@ -639,6 +639,10 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
         default:
             break;
         }
+        // Mode 10: wait up to 600 ms per new pipeline again (fewer skipped draws, more stutter)
+        GraphicsPipeline::SetFrameWaitCap(
+            std::chrono::milliseconds{Settings::values.maleoon_test_mode.GetValue() == 10 ? 600
+                                                                                          : 4});
         if (const int mode = Settings::values.maleoon_test_mode.GetValue(); mode != 0) {
             LOG_WARNING(Render_Vulkan, "Huawei Maleoon: test mode {}", mode);
         }
