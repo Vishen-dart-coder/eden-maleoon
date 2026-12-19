@@ -11,10 +11,16 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
 import java.io.BufferedInputStream
+import java.io.EOFException
 import java.io.File
+import java.io.FileInputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.RandomAccessFile
 import java.net.URLDecoder
+import java.util.zip.CRC32
+import java.util.zip.Inflater
+import java.util.zip.InflaterInputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipException
 import java.util.zip.ZipFile
@@ -360,32 +366,278 @@ object FileUtil {
             getInputStream(path).use { input ->
                 localCopy.outputStream().use { output -> input.copyTo(output) }
             }
-            ZipFile(localCopy).use { zip ->
-                val entries = zip.entries().toList()
-                var progress = 0L
-                for (entry in entries) {
-                    if (progressCallback.invoke(entries.size.toLong(), progress)) {
-                        return
-                    }
-                    val newFile = File(destDir, entry.name)
-                    val destinationDirectory =
-                        if (entry.isDirectory) newFile else newFile.parentFile
-                    if (!newFile.canonicalPath.startsWith(destDir.canonicalPath + File.separator)) {
-                        throw SecurityException("Zip file attempted path traversal! ${entry.name}")
-                    }
-                    if (!destinationDirectory.isDirectory && !destinationDirectory.mkdirs()) {
-                        throw IOException("Failed to create directory $destinationDirectory")
-                    }
-                    if (!entry.isDirectory) {
-                        zip.getInputStream(entry).use { input ->
-                            newFile.outputStream().use { output -> input.copyTo(output) }
-                        }
-                    }
-                    progress++
-                }
+            try {
+                unzipWithZipFile(localCopy, destDir, progressCallback)
+            } catch (e: ZipException) {
+                // Entries aren't where the archive's index says (extra bytes in front, or a
+                // packer that wrote wrong offsets). Find them ourselves, like desktop unzip does
+                Log.warning("[FileUtil] ZipFile failed ($e), salvaging the archive")
+                destDir.deleteRecursively()
+                unzipSalvage(localCopy, destDir, progressCallback)
             }
         } finally {
             localCopy.delete()
+        }
+    }
+
+    private fun unzipWithZipFile(
+        localCopy: File,
+        destDir: File,
+        progressCallback: (max: Long, progress: Long) -> Boolean
+    ) {
+        ZipFile(localCopy).use { zip ->
+            val entries = zip.entries().toList()
+            var progress = 0L
+            for (entry in entries) {
+                if (progressCallback.invoke(entries.size.toLong(), progress)) {
+                    return
+                }
+                val newFile = File(destDir, entry.name)
+                val destinationDirectory =
+                    if (entry.isDirectory) newFile else newFile.parentFile
+                if (!newFile.canonicalPath.startsWith(destDir.canonicalPath + File.separator)) {
+                    throw SecurityException("Zip file attempted path traversal! ${entry.name}")
+                }
+                if (!destinationDirectory.isDirectory && !destinationDirectory.mkdirs()) {
+                    throw IOException("Failed to create directory $destinationDirectory")
+                }
+                if (!entry.isDirectory) {
+                    zip.getInputStream(entry).use { input ->
+                        newFile.outputStream().use { output -> input.copyTo(output) }
+                    }
+                }
+                progress++
+            }
+        }
+    }
+
+    private const val LOC_SIG = 0x04034b50L
+    private const val CEN_SIG = 0x02014b50L
+    private const val ZIP_HEADER_MAX_NAME = 4096
+
+    private class SalvageEntry(
+        val nameBytes: ByteArray,
+        val method: Int,
+        val crc: Long,
+        val compressedSize: Long,
+        val localOffset: Long
+    ) {
+        val name = String(nameBytes, StandardCharsets.UTF_8)
+        val key = String(nameBytes, StandardCharsets.ISO_8859_1)
+    }
+
+    private fun RandomAccessFile.u16(pos: Long): Int {
+        val b = ByteArray(2)
+        seek(pos)
+        readFully(b)
+        return (b[0].toInt() and 0xff) or ((b[1].toInt() and 0xff) shl 8)
+    }
+
+    private fun RandomAccessFile.u32(pos: Long): Long {
+        val b = ByteArray(4)
+        seek(pos)
+        readFully(b)
+        return (b[0].toLong() and 0xff) or ((b[1].toLong() and 0xff) shl 8) or
+            ((b[2].toLong() and 0xff) shl 16) or ((b[3].toLong() and 0xff) shl 24)
+    }
+
+    private fun RandomAccessFile.bytesAt(pos: Long, count: Int): ByteArray {
+        val b = ByteArray(count)
+        seek(pos)
+        readFully(b)
+        return b
+    }
+
+    /** Whether a local file header for [nameBytes] starts at [pos]. */
+    private fun RandomAccessFile.isLocalHeader(pos: Long, nameBytes: ByteArray): Boolean {
+        if (pos < 0 || pos + 30 + nameBytes.size > length()) return false
+        if (u32(pos) != LOC_SIG || u16(pos + 26) != nameBytes.size) return false
+        return bytesAt(pos + 30, nameBytes.size).contentEquals(nameBytes)
+    }
+
+    /** Scans [0, end) for local file headers and maps the wanted names to their offsets. */
+    private fun RandomAccessFile.indexLocalHeaders(end: Long, wanted: Set<String>): Map<String, Long> {
+        val candidates = ArrayList<Long>()
+        val chunk = ByteArray(1 shl 20)
+        var base = 0L
+        while (base < end) {
+            val len = minOf(chunk.size.toLong(), end - base).toInt()
+            seek(base)
+            readFully(chunk, 0, len)
+            for (i in 0..len - 4) {
+                if (chunk[i] == 0x50.toByte() && chunk[i + 1] == 0x4b.toByte() &&
+                    chunk[i + 2] == 3.toByte() && chunk[i + 3] == 4.toByte()
+                ) {
+                    candidates.add(base + i)
+                }
+            }
+            // Overlap by 3 bytes so a signature split across chunks is still found
+            base += if (len > 3 && base + len < end) (len - 3).toLong() else len.toLong()
+        }
+        val index = HashMap<String, Long>()
+        for (pos in candidates.distinct()) {
+            if (pos + 30 > length()) continue
+            val nameLen = u16(pos + 26)
+            if (nameLen == 0 || nameLen > ZIP_HEADER_MAX_NAME || pos + 30 + nameLen > length()) {
+                continue
+            }
+            val key = String(bytesAt(pos + 30, nameLen), StandardCharsets.ISO_8859_1)
+            if (key in wanted && key !in index) {
+                index[key] = pos
+            }
+        }
+        return index
+    }
+
+    private fun unzipSalvage(
+        file: File,
+        destDir: File,
+        progressCallback: (max: Long, progress: Long) -> Boolean
+    ) {
+        RandomAccessFile(file, "r").use { raf ->
+            val length = raf.length()
+            // The end record is in the last 64 KiB + 22 bytes (it may carry a comment)
+            val tailStart = maxOf(0L, length - 0xFFFF - 22)
+            val tail = raf.bytesAt(tailStart, (length - tailStart).toInt())
+            var endPos = -1L
+            for (i in tail.size - 22 downTo 0) {
+                if (tail[i] == 0x50.toByte() && tail[i + 1] == 0x4b.toByte() &&
+                    tail[i + 2] == 5.toByte() && tail[i + 3] == 6.toByte()
+                ) {
+                    endPos = tailStart + i
+                    break
+                }
+            }
+            if (endPos < 0) {
+                throw ZipException("Not a ZIP archive (it may be 7z/RAR, or the download is incomplete)")
+            }
+            val count = raf.u16(endPos + 10)
+            val cenSize = raf.u32(endPos + 12)
+            val cenOffset = raf.u32(endPos + 16)
+            val actualCen = endPos - cenSize
+            if (actualCen < 0) throw ZipException("Damaged ZIP archive (bad central directory size)")
+            // Bytes in front of the archive shift every stored offset by the same amount
+            val shift = actualCen - cenOffset
+            Log.warning(
+                "[FileUtil] Salvaging zip: $count entries, length $length, " +
+                    "directory at $actualCen (stored $cenOffset), shift $shift"
+            )
+
+            val entries = ArrayList<SalvageEntry>(count)
+            var pos = actualCen
+            for (i in 0 until count) {
+                if (raf.u32(pos) != CEN_SIG) {
+                    throw ZipException("Damaged ZIP archive (bad directory entry ${i + 1}/$count)")
+                }
+                val nameLen = raf.u16(pos + 28)
+                val extraLen = raf.u16(pos + 30)
+                val commentLen = raf.u16(pos + 32)
+                val entry = SalvageEntry(
+                    nameBytes = raf.bytesAt(pos + 46, nameLen),
+                    method = raf.u16(pos + 10),
+                    crc = raf.u32(pos + 16),
+                    compressedSize = raf.u32(pos + 20),
+                    localOffset = raf.u32(pos + 42)
+                )
+                if (entry.compressedSize == 0xFFFFFFFFL || entry.localOffset == 0xFFFFFFFFL) {
+                    throw ZipException("ZIP64 archives can't be salvaged: ${entry.name}")
+                }
+                entries.add(entry)
+                pos += 46L + nameLen + extraLen + commentLen
+            }
+
+            var index: Map<String, Long>? = null
+            var progress = 0L
+            for (entry in entries) {
+                if (progressCallback.invoke(entries.size.toLong(), progress)) {
+                    return
+                }
+                val newFile = File(destDir, entry.name)
+                if (!newFile.canonicalPath.startsWith(destDir.canonicalPath + File.separator)) {
+                    throw SecurityException("Zip file attempted path traversal! ${entry.name}")
+                }
+                val isDirectory = entry.name.endsWith("/")
+                val destinationDirectory = if (isDirectory) newFile else newFile.parentFile
+                if (!destinationDirectory.isDirectory && !destinationDirectory.mkdirs()) {
+                    throw IOException("Failed to create directory $destinationDirectory")
+                }
+                if (isDirectory) {
+                    progress++
+                    continue
+                }
+
+                var local = entry.localOffset + shift
+                if (!raf.isLocalHeader(local, entry.nameBytes)) {
+                    if (index == null) {
+                        index = raf.indexLocalHeaders(actualCen, entries.map { it.key }.toSet())
+                    }
+                    local = index[entry.key]
+                        ?: throw ZipException("Damaged ZIP archive (no data for ${entry.name})")
+                }
+                val dataStart = local + 30 + raf.u16(local + 26) + raf.u16(local + 28)
+                if (dataStart + entry.compressedSize > length) {
+                    throw ZipException("Damaged ZIP archive (${entry.name} is cut off)")
+                }
+                extractSalvagedEntry(file, entry, dataStart, newFile)
+                progress++
+            }
+        }
+    }
+
+    private fun extractSalvagedEntry(file: File, entry: SalvageEntry, dataStart: Long, out: File) {
+        FileInputStream(file).use { fis ->
+            fis.channel.position(dataStart)
+            val raw = BufferedInputStream(fis, 1 shl 16)
+            val deflated = entry.method == 8
+            // Raw inflate wants one dummy byte after the data
+            val limited = object : InputStream() {
+                var left = entry.compressedSize
+                var padded = !deflated
+
+                override fun read(): Int {
+                    val one = ByteArray(1)
+                    return if (read(one, 0, 1) < 0) -1 else one[0].toInt() and 0xff
+                }
+
+                override fun read(b: ByteArray, off: Int, len: Int): Int {
+                    if (len == 0) return 0
+                    if (left <= 0) {
+                        if (padded) return -1
+                        padded = true
+                        b[off] = 0
+                        return 1
+                    }
+                    val n = raw.read(b, off, minOf(len.toLong(), left).toInt())
+                    if (n < 0) throw EOFException("${entry.name} is cut off")
+                    left -= n
+                    return n
+                }
+            }
+            val inflater = if (deflated) Inflater(true) else null
+            try {
+                val data: InputStream = when (entry.method) {
+                    0 -> limited
+                    8 -> InflaterInputStream(limited, inflater!!, 1 shl 16)
+                    else -> throw ZipException(
+                        "Unsupported compression (method ${entry.method}) for ${entry.name}"
+                    )
+                }
+                val crc = CRC32()
+                val buffer = ByteArray(1 shl 16)
+                out.outputStream().use { output ->
+                    while (true) {
+                        val n = data.read(buffer)
+                        if (n < 0) break
+                        crc.update(buffer, 0, n)
+                        output.write(buffer, 0, n)
+                    }
+                }
+                if (crc.value != entry.crc) {
+                    throw ZipException("${entry.name} is corrupt (CRC mismatch); re-download the archive")
+                }
+            } finally {
+                inflater?.end()
+            }
         }
     }
 
@@ -428,6 +680,10 @@ object FileUtil {
                 entry = zis.nextEntry
                 progress++
             }
+        }
+        if (totalEntries == 0L) {
+            // Happens when the file doesn't start with a local header (extra bytes in front)
+            throw ZipException("No entries found by the streaming reader")
         }
     }
 
