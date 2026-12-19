@@ -139,8 +139,12 @@ IReadOnlyApplicationControlDataInterface::IReadOnlyApplicationControlDataInterfa
         {3, nullptr, "ConvertLanguageCodeToApplicationLanguage"},
         {4, nullptr, "SelectApplicationDesiredLanguage"},
         {5, D<&IReadOnlyApplicationControlDataInterface::GetApplicationControlData2>, "GetApplicationControlData"},
-        {10, &IReadOnlyApplicationControlDataInterface::ListApplicationIcon, "ListApplicationIcon"},
+        // [20.0.0+] cmd 10 is ListApplicationTitle2 (titles, like ns:am 421) and cmd 14 is
+        // ListApplicationIcon (like ns:am 408). Answering 10 with icons left the Home Menu
+        // without titles and without per-game icons
+        {10, &IReadOnlyApplicationControlDataInterface::ListApplicationTitle, "ListApplicationTitle2"},
         {13, &IReadOnlyApplicationControlDataInterface::ListApplicationTitle, "ListApplicationTitle"},
+        {14, &IReadOnlyApplicationControlDataInterface::ListApplicationIcon, "ListApplicationIcon"},
         {19, D<&IReadOnlyApplicationControlDataInterface::GetApplicationControlData3>, "GetApplicationControlData"},
         {23, D<&IReadOnlyApplicationControlDataInterface::GetApplicationControlData3>, "GetApplicationControlData"}, //23.0.0+
     };
@@ -299,7 +303,6 @@ Result IReadOnlyApplicationControlDataInterface::GetApplicationControlData2(
 }
 
 void IReadOnlyApplicationControlDataInterface::ListApplicationIcon(HLERequestContext& ctx) {
-    LOG_WARNING(Service_NS, "(stubbed)");
     const auto app_ids_buffer = ctx.ReadBuffer();
     const u64 app_count = app_ids_buffer.size() / sizeof(u64);
     // The buffer holds u64 application IDs, not bytes
@@ -309,6 +312,9 @@ void IReadOnlyApplicationControlDataInterface::ListApplicationIcon(HLERequestCon
     }
     auto t_mem_obj = ctx.GetObjectFromHandle<Kernel::KTransferMemory>(ctx.GetCopyHandle(0));
     auto* t_mem = t_mem_obj.GetPointerUnsafe();
+    LOG_INFO(Service_NS, "ListApplicationIcon: {} apps, first {:016X}, transfer memory {:#x}",
+             app_count, app_count > 0 ? application_ids[0] : 0,
+             t_mem != nullptr ? t_mem->GetSize() : 0);
     size_t out_length = 0;
     if (t_mem != nullptr && t_mem->GetOwner() != nullptr && app_count > 0) {
         auto& memory = t_mem->GetOwner()->GetMemory();
@@ -335,11 +341,15 @@ void IReadOnlyApplicationControlDataInterface::ListApplicationIcon(HLERequestCon
             const FileSys::PatchManager pm{app_id, system.GetFileSystemController(), system.GetContentProvider()};
             if (const auto control = pm.GetControlMetadata(); control.second) {
                 if (auto const full_size = control.second->GetSize(); full_size > 0) {
+                    if (out_length + full_size > t_mem->GetSize()) {
+                        LOG_ERROR(Service_NS, "Icon for {:016X} doesn't fit in transfer memory",
+                                  app_id);
+                        break;
+                    }
                     std::vector<u8> full_icon_data(full_size);
                     control.second->Read(full_icon_data.data(), full_size, 0);
                     memory.WriteBlock(t_mem_address + out_length, full_icon_data.data(), full_size);
                     out_length += full_size;
-                    ASSERT(out_length <= t_mem->GetSize());
                 }
             }
         }
@@ -365,8 +375,12 @@ void IReadOnlyApplicationControlDataInterface::ListApplicationTitle(HLERequestCo
     constexpr size_t title_entry_size = sizeof(FileSys::LanguageEntry);
     const size_t total_data_size = app_count * title_entry_size;
     constexpr s32 data_offset = 0;
-    if (t_mem != nullptr && app_count > 0) {
-        auto& memory = system.ApplicationMemory();
+    LOG_INFO(Service_NS, "ListApplicationTitle: {} apps, first {:016X}", app_count,
+             app_count > 0 ? application_ids[0] : 0);
+    // Write into the caller's memory: the Home Menu isn't the application process
+    if (t_mem != nullptr && t_mem->GetOwner() != nullptr && app_count > 0 &&
+        total_data_size <= t_mem->GetSize()) {
+        auto& memory = t_mem->GetOwner()->GetMemory();
         const auto t_mem_address = t_mem->GetSourceAddress();
         for (size_t i = 0; i < app_count; ++i) {
             const u64 app_id = application_ids[i];
