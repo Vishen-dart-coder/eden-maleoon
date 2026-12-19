@@ -609,7 +609,15 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
         profile.support_shuffle_relative = false;
         profile.supported_subgroup_stages = 0;
         profile.support_typeless_image_loads = false;
-        profile.support_sampled_image_array_nonuniform_indexing = false;
+        // Sampled-image arrays keep NonUniform when the device supports it: without it, a draw
+        // that picks a texture per primitive (the Home Menu's game icons) can use one lane's
+        // texture for the whole subgroup. Test mode 11 turns it off again
+        LOG_INFO(Render_Vulkan, "Huawei Maleoon: non-uniform sampled image indexing {}",
+                 profile.support_sampled_image_array_nonuniform_indexing ? "supported"
+                                                                          : "not supported");
+        if (Settings::values.maleoon_test_mode.GetValue() == 11) {
+            profile.support_sampled_image_array_nonuniform_indexing = false;
+        }
         profile.support_storage_image_array_nonuniform_indexing = false;
         profile.support_uniform_texel_buffer_array_nonuniform_indexing = false;
         profile.support_storage_texel_buffer_array_nonuniform_indexing = false;
