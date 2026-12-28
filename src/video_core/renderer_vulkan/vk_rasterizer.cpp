@@ -231,6 +231,8 @@ RasterizerVulkan::RasterizerVulkan(Core::Frontend::EmuWindow& emu_window_, Tegra
       fence_manager(*this, gpu, texture_cache, buffer_cache, query_cache, device, scheduler),
       wfi_event(device.GetLogical().CreateEvent()) {
     scheduler.SetQueryCache(query_cache);
+    // Maleoon test mode 12 turns early submits off
+    early_submit = device.IsHuawei() && Settings::values.maleoon_test_mode.GetValue() != 12;
 }
 
 RasterizerVulkan::~RasterizerVulkan() {
@@ -1239,6 +1241,19 @@ void RasterizerVulkan::FlushWork() {
 #endif // __ANDROID__
 
     static_assert(DRAWS_TO_DISPATCH % (CHECK_MASK + 1) == 0);
+    if (early_submit) {
+        // Maleoon: hand finished passes to the GPU as soon as a few dozen draws are recorded,
+        // so it works while the CPU records the rest of the frame instead of idling until
+        // present (nxohos measured 40 -> 33 ms per frame in BotW). Only between passes, so no
+        // pass is split into an extra tile store and reload
+        static constexpr u32 EARLY_SUBMIT_DRAWS = 32;
+        if (++draws_since_early_submit >= EARLY_SUBMIT_DRAWS && scheduler.IsBetweenRenderPasses()) {
+            scheduler.Flush();
+            draws_since_early_submit = 0;
+            draw_counter = 0;
+            return;
+        }
+    }
     if ((++draw_counter & CHECK_MASK) != CHECK_MASK) {
         return;
     }
@@ -1248,6 +1263,7 @@ void RasterizerVulkan::FlushWork() {
     }
     scheduler.Flush();
     draw_counter = 0;
+    draws_since_early_submit = 0;
 }
 
 AccelerateDMA::AccelerateDMA(BufferCache& buffer_cache_, TextureCache& texture_cache_,

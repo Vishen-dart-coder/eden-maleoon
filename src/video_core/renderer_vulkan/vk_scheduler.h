@@ -77,6 +77,12 @@ public:
         return state.renderpass != VK_NULL_HANDLE;
     }
 
+    /// True between render passes with no clear waiting to start one: submitting here doesn't
+    /// split a pass
+    bool IsBetweenRenderPasses() const {
+        return state.renderpass == VK_NULL_HANDLE && deferred_clear.framebuffer == nullptr;
+    }
+
     /// Returns true when vkCmdClearAttachments was already recorded in the active render pass.
     bool HasClearInRenderPass() const {
         return state.renderpass != VK_NULL_HANDLE && state.cleared_in_pass;
