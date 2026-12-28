@@ -249,6 +249,8 @@ private:
     boost::container::static_vector<VkSampler, MAX_TEXTURES> sampler_handles;
 
     u32 draw_counter = 0;
+    u32 draws_since_early_submit = 0;
+    bool early_submit = false;
 };
 
 } // namespace Vulkan
