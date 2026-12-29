@@ -48,6 +48,10 @@ Scheduler::Scheduler(const Device& device_, StateTracker& state_tracker_)
       master_semaphore{std::make_unique<MasterSemaphore>(device)},
       command_pool{std::make_unique<CommandPool>(*master_semaphore, device)} {
 
+    // Test mode 13 keeps the full barrier after every pass
+    overlap_vertex_work =
+        device.IsHuawei() && Settings::values.maleoon_test_mode.GetValue() != 13;
+
     AcquireNewChunk();
     AllocateWorkerCommandBuffer();
     worker_thread = std::jthread([this](std::stop_token token) { WorkerThread(token); });
@@ -220,6 +224,33 @@ void Scheduler::RequestRenderpass(const Framebuffer* framebuffer) {
     // Ends any active pass and realizes a deferred clear
     EndRenderPass();
     BeginRenderPassImpl(framebuffer, renderpass, nullptr, 0);
+}
+
+bool Scheduler::IsRenderPassActiveElsewhere(const Framebuffer* framebuffer) const {
+    return state.renderpass != VK_NULL_HANDLE && state.framebuffer != framebuffer->Handle();
+}
+
+void Scheduler::RequireVertexBarriers() {
+    if (!overlap_vertex_work) {
+        return;
+    }
+    LOG_INFO(Render_Vulkan, "Vertex shaders read rendered images, using full pass barriers");
+    overlap_vertex_work = false;
+    EndRenderPass();
+    // Passes that ended before this only made fragment and compute work wait
+    Record([](vk::CommandBuffer cmdbuf) {
+        static constexpr VkMemoryBarrier barrier{
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .pNext = nullptr,
+            .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
+        };
+        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                                   VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
+                                   VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                               vk::PIPELINE_STAGE_GRAPHICS_COMPUTE, 0, barrier);
+    });
 }
 
 void Scheduler::RequestOutsideRenderPassOperationContext() {
@@ -421,7 +452,17 @@ void Scheduler::EndRenderPass()
         query_cache->CounterEnable(VideoCommon::QueryType::ZPassPixelCount64, false);
         query_cache->NotifySegment(false);
 
-        Record([num_images = num_renderpass_images,
+        // Tile-based GPUs run vertex work of the next pass while shading this one. Making it wait
+        // for this pass leaves the GPU idle at every pass, for longer the more pixels there are
+        const VkPipelineStageFlags dst_stages =
+            overlap_vertex_work
+                ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                      VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                      VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
+                      VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+                : vk::PIPELINE_STAGE_GRAPHICS_COMPUTE;
+        Record([dst_stages, num_images = num_renderpass_images,
                        images = renderpass_images,
                        ranges = renderpass_image_ranges,
                        has_transform_feedback = device.IsExtTransformFeedbackSupported()](
@@ -463,7 +504,7 @@ void Scheduler::EndRenderPass()
             }
             cmdbuf.EndRenderPass();
             cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
-                                   VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, vk::PIPELINE_STAGE_GRAPHICS_COMPUTE,
+                                   VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, dst_stages,
                                    0, nullptr, nullptr, vk::Span(barriers.data(), num_images));
             if (has_transform_feedback) {
                 static constexpr VkMemoryBarrier XFB_OUTPUT_BARRIER{

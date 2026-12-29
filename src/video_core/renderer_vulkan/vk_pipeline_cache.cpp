@@ -612,12 +612,14 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
         // NonUniform indexing is very slow on Maleoon (nxohos: ~1.2 s of GPU per frame in BotW,
         // and black frames), so games run without it. Only the Home Menu keeps it, where tiles
         // pick their icon per primitive and would otherwise all show one lane's texture.
-        // Test mode 11 turns it off there too
+        // Test mode 11 turns it off there too, test mode 14 turns it on in games
         constexpr u64 qlaunch_program_id = 0x0100000000001000ULL;
         const bool nonuniform_supported = profile.support_sampled_image_array_nonuniform_indexing;
         profile.support_sampled_image_array_nonuniform_indexing =
-            nonuniform_supported && Settings::GetCurrentProgramID() == qlaunch_program_id &&
-            Settings::values.maleoon_test_mode.GetValue() != 11;
+            nonuniform_supported &&
+            (Settings::values.maleoon_test_mode.GetValue() == 14 ||
+             (Settings::GetCurrentProgramID() == qlaunch_program_id &&
+              Settings::values.maleoon_test_mode.GetValue() != 11));
         LOG_INFO(Render_Vulkan, "Huawei Maleoon: non-uniform sampled image indexing {} ({})",
                  profile.support_sampled_image_array_nonuniform_indexing ? "on" : "off",
                  nonuniform_supported ? "supported" : "not supported");
