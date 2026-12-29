@@ -173,6 +173,9 @@ public:
     /// Handle feedback loops during draws.
     void CheckFeedbackLoop(std::span<const ImageViewInOut> views);
 
+    /// Return true when any of the views shows an image the GPU has written
+    [[nodiscard]] bool AnyGpuModified(std::span<const ImageViewInOut> views) const;
+
     /// Get the sampler from the graphics/compute descriptor table in the specified index
     Sampler* GetSampler(u32 index, bool compute);
 

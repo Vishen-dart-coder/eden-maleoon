@@ -265,6 +265,15 @@ public:
         return image_ranges;
     }
 
+    /// Number of layers in the attachment with the most layers
+    [[nodiscard]] u32 NumLayers() const noexcept {
+        u32 layers = 1;
+        for (u32 i = 0; i < num_images; ++i) {
+            layers = (std::max)(layers, image_ranges[i].layerCount);
+        }
+        return layers;
+    }
+
     [[nodiscard]] bool HasAspectColorBit(size_t index) const noexcept {
         return (image_ranges.at(rt_map[index]).aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) != 0;
     }

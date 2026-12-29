@@ -206,12 +206,27 @@ colour.
 `vk_pipeline_cache.cpp:293`: the driver ignores alpha-to-coverage at 1 sample, so fully
 transparent fragments are discarded instead.
 
+### 5.8 Render pass cost at high resolution
+
+Speed only; the picture should not change. Test mode 13 turns the first two off.
+
+- **Clears** (`vk_rasterizer.cpp`, `Clear`): clearing a new target while another target's pass is
+  open ends that pass first, so the clear becomes the next pass's load operation. Before, the
+  target's old contents were loaded into tile memory and then overwritten.
+- **Barriers** (`vk_scheduler.cpp`, `EndRenderPass`): fragment and compute work waits for the pass
+  that ended, vertex work doesn't. When a vertex stage reads an image the GPU wrote,
+  `RequireVertexBarriers` goes back to full barriers for the rest of the session and logs it.
+- **Early submits** (`FlushWork`, `Clear`): finished passes go to the GPU every 32 draws. Test mode
+  12 turns this off.
+- A clear is only turned into a load operation when it covers every layer of the target, because
+  a load operation clears them all.
+
 ## 6. Android changes
 
 - **Legacy flavor:** CI builds the `Legacy` flavor (`.github/workflows/android.yml`), which
   installs on HarmonyOS 4.
 - **Default settings** (`common/settings.h`, Android only):
-  - 0.5x resolution, and the 1x choice renders at 0.625x (`settings.cpp`).
+  - 1x resolution (720p handheld, 1080p docked).
   - Bilinear scaling.
   - Async shaders on.
   - The disk shader cache is always loaded and saved.
@@ -236,7 +251,7 @@ transparent fragments are discarded instead.
 
 | What | Where |
 |---|---|
-| **Maleoon test mode** (per game, Graphics, Hacks) | `settings.h` `maleoon_test_mode`. Modes: 1 clear in render pass, 2 standard min/max, 3 strict math in all shaders, 4 keep phis, 5 no output clamps, 6 standard clears, 7 no strict math (old), 8 strict math in vertex stages (the default), 9 strict math in fragment shaders. |
+| **Maleoon test mode** (per game, Graphics, Hacks) | `settings.h` `maleoon_test_mode`. Modes: 1 clear in render pass, 2 standard min/max, 3 strict math in all shaders, 4 keep phis, 5 no output clamps, 6 standard clears, 7 no strict math (old), 8 strict math in vertex stages (the default), 9 strict math in fragment shaders, 10 skip shaders still compiling, 11 no non-uniform indexing in the Home Menu, 12 no early GPU submits, 13 old render pass handling (section 5.8), 14 non-uniform indexing in games (slow). |
 | Frame stats (draws, clears, dispatches per frame) | `vk_frame_stats.h` |
 | Slow pipelines (>= 500 ms logged, >= 3 s remembered) | `vk_graphics_pipeline.cpp:1557`, `huawei_slow_pipelines.txt` in the shader cache folder |
 | Recently used pipelines (preload list) | `huawei_used_pipelines.txt` |

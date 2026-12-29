@@ -248,6 +248,18 @@ void TextureCache<P>::FillImageViews(std::span<ImageViewInOut> views, bool compu
 }
 
 template <class P>
+bool TextureCache<P>::AnyGpuModified(std::span<const ImageViewInOut> views) const {
+    return std::ranges::any_of(views, [this](const ImageViewInOut& view) {
+        if (!view.id) {
+            return false;
+        }
+        const ImageViewBase& image_view = slot_image_views[view.id];
+        return !image_view.IsBuffer() && image_view.image_id &&
+               True(slot_images[image_view.image_id].flags & ImageFlagBits::GpuModified);
+    });
+}
+
+template <class P>
 void TextureCache<P>::CheckFeedbackLoop(std::span<const ImageViewInOut> views) {
     if (!Settings::values.barrier_feedback_loops.GetValue()) {
         return;

@@ -772,6 +772,7 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
     if constexpr (Spec::enabled_stages[3]) {
         config_stage(3);
     }
+    const size_t num_pre_fragment_views{views.size()};
     if constexpr (Spec::enabled_stages[4]) {
         config_stage(4);
     }
@@ -883,6 +884,11 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
     texture_cache.UpdateRenderTargets(false);
     texture_cache.CheckFeedbackLoop(std::span<const VideoCommon::ImageViewInOut>{views.data(),
                                                                                  views.size()});
+    if (num_pre_fragment_views != 0 && scheduler.OverlapsVertexWork() &&
+        texture_cache.AnyGpuModified(std::span<const VideoCommon::ImageViewInOut>{
+            views.data(), num_pre_fragment_views})) {
+        scheduler.RequireVertexBarriers();
+    }
     if (IsBuilt() && !pipeline) {
         return false;
     }

@@ -249,6 +249,7 @@ private:
     boost::container::static_vector<VkSampler, MAX_TEXTURES> sampler_handles;
 
     u32 draw_counter = 0;
+    static constexpr u32 EARLY_SUBMIT_DRAWS = 32;
     u32 draws_since_early_submit = 0;
     bool early_submit = false;
 };

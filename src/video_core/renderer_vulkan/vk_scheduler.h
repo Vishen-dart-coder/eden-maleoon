@@ -77,6 +77,19 @@ public:
         return state.renderpass != VK_NULL_HANDLE;
     }
 
+    /// Returns true when the active render pass draws to another framebuffer, so it has to end
+    /// before anything is drawn or cleared in this one.
+    bool IsRenderPassActiveElsewhere(const Framebuffer* framebuffer) const;
+
+    /// Returns true when vertex work may start before earlier render passes finish.
+    bool OverlapsVertexWork() const {
+        return overlap_vertex_work;
+    }
+
+    /// A vertex stage reads an image the GPU rendered: wait for finished passes, now and after
+    /// every later pass.
+    void RequireVertexBarriers();
+
     /// True between render passes with no clear waiting to start one: submitting here doesn't
     /// split a pass
     bool IsBetweenRenderPasses() const {
@@ -323,6 +336,7 @@ private:
     vk::CommandBuffer current_upload_cmdbuf;
 
     DeferredClear deferred_clear;
+    bool overlap_vertex_work = false;
 
     std::unique_ptr<CommandChunk> chunk;
     std::function<void()> on_submit;

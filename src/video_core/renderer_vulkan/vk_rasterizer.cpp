@@ -668,10 +668,24 @@ void RasterizerVulkan::Clear(u32 layer_count) {
         clear_rect.rect.offset.x == 0 && clear_rect.rect.offset.y == 0 &&
         clear_rect.rect.extent.width >= render_area.width &&
         clear_rect.rect.extent.height >= render_area.height;
-    const bool can_defer_clear = ENABLE_DEFERRED_CLEAR && (!regs.clear_control.use_scissor || clear_covers_render_area) &&
-                                 regs.clear_surface.layer == 0 &&
-                                 !scheduler.IsRenderPassActive() &&
-                                 (!use_color || color_full_channels) && ds_deferrable;
+    // A load operation clears every layer, so the clear has to cover them all
+    const bool clear_covers_target =
+        ENABLE_DEFERRED_CLEAR && (!regs.clear_control.use_scissor || clear_covers_render_area) &&
+        regs.clear_surface.layer == 0 && layer_count >= framebuffer->NumLayers() &&
+        (!use_color || color_full_channels) && ds_deferrable;
+    // Clearing a new target while the previous one's pass is open: that pass ends here anyway.
+    // End it first, so this clear starts the next pass instead of loading the target's old
+    // contents into tile memory only to overwrite them. Test mode 13 turns it off
+    if (clear_covers_target && device.IsHuawei() && maleoon_test_mode != 13 &&
+        scheduler.IsRenderPassActiveElsewhere(framebuffer)) {
+        scheduler.RequestOutsideRenderPassOperationContext();
+        if (early_submit && draws_since_early_submit >= EARLY_SUBMIT_DRAWS) {
+            scheduler.Flush();
+            draws_since_early_submit = 0;
+            draw_counter = 0;
+        }
+    }
+    const bool can_defer_clear = clear_covers_target && !scheduler.IsRenderPassActive();
     // Maleoon drivers are reported to apply only the first vkCmdClearAttachments of a render
     // pass: record one call per Clear and start a new pass for the next one.
     const bool huawei_clear = device.IsHuawei() && maleoon_test_mode != 6;
@@ -1246,7 +1260,6 @@ void RasterizerVulkan::FlushWork() {
         // so it works while the CPU records the rest of the frame instead of idling until
         // present (nxohos measured 40 -> 33 ms per frame in BotW). Only between passes, so no
         // pass is split into an extra tile store and reload
-        static constexpr u32 EARLY_SUBMIT_DRAWS = 32;
         if (++draws_since_early_submit >= EARLY_SUBMIT_DRAWS && scheduler.IsBetweenRenderPasses()) {
             scheduler.Flush();
             draws_since_early_submit = 0;
