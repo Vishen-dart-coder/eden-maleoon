@@ -318,16 +318,8 @@ void TranslateResolutionInfo(ResolutionSetup setup, ResolutionScalingInfo& info)
         info.downscale = true;
         break;
     case ResolutionSetup::Res1X:
-#ifdef __ANDROID__
-        // This build targets one tablet whose GPU is pixel-limited: Mario Kart races ran at about
-        // 28 fps at 1x and 40 fps at 0.75x. The 1x choice is used as an in-between 0.625x step.
-        info.up_scale = 5;
-        info.down_shift = 3;
-        info.downscale = true;
-#else
         info.up_scale = 1;
         info.down_shift = 0;
-#endif
         break;
     case ResolutionSetup::Res3_2X:
         info.up_scale = 3;
